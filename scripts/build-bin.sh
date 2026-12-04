@@ -23,6 +23,9 @@ STAGE="$ROOT/bin.new"
 rm -rf "$STAGE"
 mkdir -p "$STAGE"
 cp "target/release/$EXE" "$STAGE/"
+if [ "$(uname -s)" = Darwin ]; then
+  codesign --force --sign "$(scripts/signing-identity.sh)" "$STAGE/$EXE"
+fi
 cp -R assets "$STAGE/assets"
 B="$STAGE/$EXE"
 
