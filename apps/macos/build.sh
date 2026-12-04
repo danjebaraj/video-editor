@@ -1,14 +1,17 @@
 #!/bin/zsh
 # Builds Syncfusion Video Studio for macOS: the Rust core, its Swift bindings, then the app.
 # Usage:
-#   ./build.sh            Release build in build/DD/Build/Products/Release
+#   ./build.sh            Release build, installed in /Applications
 #   ./build.sh debug      Debug build (includes the in-app self test and the test doubles)
 #   ./build.sh selftest   Debug build, then run the in-app self test
-#   ./build.sh install    Release build, copied to /Applications
+#   ./build.sh install    Same as ./build.sh
 #   ./build.sh docshots   Retake the user guide's screenshots (docs/video-studio/images/)
 #   ./build.sh signing    Fill in Signing.local.xcconfig from this Mac's Apple certificates
 #   ./build.sh distribute Release build signed with Developer ID, hardened runtime, notarized and
 #                         stapled → build/dist/Syncfusion-Video-Studio-<version>.zip
+#
+# Builds are signed with this Mac's certificate (scripts/signing-identity.sh); distribute uses
+# Developer ID.
 #
 # Every build except distribute, docshots and signing first builds the latest cutline into
 # <repo>/bin and links it as ~/.local/bin/cutline (scripts/build-and-release.sh), then checks
@@ -21,6 +24,12 @@ APP_NAME="Syncfusion Video Studio.app"
 DD=build/DD
 build() { # $1 = configuration, then extra build settings (NAME=value) for xcodebuild
   local config="$1"; shift
+  # Everyday builds use this Mac's certificate; distribute passes its own.
+  if [[ "$*" != *CODE_SIGN_IDENTITY=* ]]; then
+    local ident; ident=$("$REPO/scripts/signing-identity.sh") || return 1
+    echo "› Signing with: ${ident/#%-/ad hoc (no certificate)}"
+    set -- "CODE_SIGN_IDENTITY=$ident" "$@"
+  fi
   # The bindings must exist before XcodeGen lists the sources.
   CONFIGURATION="$config" ./scripts/build-core.sh || return 1
   xcodegen generate -q || return 1
@@ -29,7 +38,7 @@ build() { # $1 = configuration, then extra build settings (NAME=value) for xcode
     | grep -E "error:|warning: unre|\*\* BUILD" | sort -u | head -80
   [[ -d "$DD/Build/Products/$config/$APP_NAME" ]]
 }
-REPO="${0:A:h:h:h}"
+REPO="${PWD:A:h:h}" # not from $0, which may be relative to the folder we came from
 build_cutline() { # the latest cutline in <repo>/bin, linked as ~/.local/bin/cutline
   [[ -n $VS_SKIP_CUTLINE ]] && { echo "Skipping the cutline build (VS_SKIP_CUTLINE)"; return 0; }
   echo "› Building the latest cutline"
@@ -58,6 +67,25 @@ check_cutline() { # $1 = configuration. The app must pick the cutline just built
   fi
   return 1
 }
+installed_pids() { pgrep -f "^/Applications/$APP_NAME/Contents/MacOS/" }
+install_app() { # the Release build → /Applications
+  local src="$DD/Build/Products/Release/$APP_NAME" dest="/Applications/$APP_NAME" pid
+  if installed_pids >/dev/null; then
+    echo "Quitting the running Syncfusion Video Studio…"
+    # By process, so copies running from a build folder (a self test, say) are left alone.
+    for pid in $(installed_pids); do
+      osascript -l JavaScript -e "ObjC.import('AppKit'); \$.NSRunningApplication.runningApplicationWithProcessIdentifier($pid).terminate" >/dev/null 2>&1
+    done
+    for i in {1..50}; do installed_pids >/dev/null || break; sleep 0.2; done
+    if installed_pids >/dev/null; then
+      echo "✘ Syncfusion Video Studio is still running: quit it, then build again." >&2
+      return 1
+    fi
+  fi
+  rm -rf "$dest" && ditto "$src" "$dest" || { echo "Couldn't copy to $dest" >&2; return 1; }
+  touch "$dest"
+  echo "✔ Installed $dest"
+}
 setting() { # value of NAME in Signing.local.xcconfig
   [[ -f Signing.local.xcconfig ]] && sed -nE "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*(.*[^[:space:]])[[:space:]]*$/\1/p" Signing.local.xcconfig | tail -1
 }
@@ -78,21 +106,6 @@ case "$1" in
     code=$?
     cat "$scratch/selftest.log" 2>/dev/null
     exit $code
-    ;;
-  install)
-    build_cutline || exit 1
-    build Release || exit 1
-    check_cutline Release || exit 1
-    src="build/DD/Build/Products/Release/$APP_NAME"
-    dest="/Applications/$APP_NAME"
-    if pgrep -xq "Syncfusion Video Studio"; then
-      echo "Quitting the running Syncfusion Video Studio…"
-      osascript -e 'quit app id "com.syncfusion.videostudio"' >/dev/null 2>&1
-      for i in {1..50}; do pgrep -xq "Syncfusion Video Studio" || break; sleep 0.2; done
-    fi
-    rm -rf "$dest" && ditto "$src" "$dest" || { echo "Couldn't copy to $dest" >&2; exit 1; }
-    touch "$dest"
-    echo "Installed $dest"
     ;;
   docshots)
     ./scripts/docshots.sh
@@ -152,6 +165,7 @@ case "$1" in
   *)
     build_cutline || exit 1
     build Release || exit 1
-    check_cutline Release
+    check_cutline Release || exit 1
+    install_app || exit 1
     ;;
 esac

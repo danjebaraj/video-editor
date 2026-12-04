@@ -28,9 +28,8 @@ The specification is `ui/spec.md`. Decisions made while building it are in `docs
 
 ```bash
 cargo build --release -p video-studio-cli     # the CLI alone
-apps/macos/build.sh                           # the app (Release)
+apps/macos/build.sh                           # the app (Release), installed in /Applications
 apps/macos/build.sh debug                     # Debug, with the self test and test doubles
-apps/macos/build.sh install                   # Release, copied to /Applications
 apps/macos/build.sh signing                   # fill in Signing.local.xcconfig from your certificates
 apps/macos/build.sh distribute                # Developer ID, notarized and stapled zip in build/dist/
 apps/macos/build.sh docshots                  # retake the screenshots in USER_GUIDE.md (images/)
@@ -44,13 +43,13 @@ The pictures in [USER_GUIDE.md](USER_GUIDE.md) (`images/`) are taken from the re
 
 ### Signing (macOS)
 
-By default the app is signed ad hoc, which needs no certificate. macOS ties the recording permissions to the signature, and an ad-hoc signature changes with every build, so the permissions must be allowed again after each one.
+`build.sh` signs the app and cutline with the `Local Development` certificate when the keychain has one, so recording permissions are kept across builds. Without it, and when building from Xcode, the app is signed ad hoc, which needs no certificate. macOS ties the recording permissions to the signature, and an ad-hoc signature changes with every build, so the permissions must be allowed again after each one.
 
-To keep them across builds, sign with your Apple developer certificates:
+To sign with your Apple developer certificates instead:
 
 1. In Xcode → Settings → Accounts, add your Apple ID. Then select the team → **Manage Certificates…** → **+** → **Apple Development**. To share the app with others, also add **Developer ID Application** (only the team's Account Holder can create it; anyone else imports a `.p12` exported for them).
 2. Run `apps/macos/build.sh signing`. It reads the certificates from the keychain and writes `apps/macos/Signing.local.xcconfig` (not in source control, so each machine uses its own; the previous file is kept as `.bak`). Everyday builds use the Apple Development certificate, or the Developer ID one if that is the only one. `DEVELOPMENT_TEAM` comes from the certificate. To edit the file by hand, start from `Signing.local.xcconfig.example`.
-3. Run `apps/macos/build.sh` or `install` as before. The app, `MarkdownCore` and the helpers are signed with the certificate in every `build.sh` mode and when building from Xcode.
+3. Run `apps/macos/build.sh` as before. The app, `MarkdownCore` and the helpers are signed with the certificate in every `build.sh` mode and when building from Xcode.
 
 #### Distributing (Developer ID + notarization)
 
