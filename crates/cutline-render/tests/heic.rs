@@ -81,10 +81,12 @@ fn decode_still_composes_tiles_upright_and_caches() {
     let gold = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/heic/portrait-tiled-topleft.png");
     golden_compare(&tl, &gold, 0.97).unwrap();
 
-    // the second call is a cache hit: no ffmpeg
-    let before = still::decode_count();
+    // the second call is a cache hit: the still isn't written again (other tests may decode
+    // concurrently, so `decode_count` can't tell)
+    let mtime = || std::fs::metadata(&png).unwrap().modified().unwrap();
+    let before = mtime();
     assert_eq!(still::decode_still(tc, &src, &cache).unwrap(), png);
-    assert_eq!(still::decode_count(), before);
+    assert_eq!(mtime(), before);
 }
 
 fn project(d: &Path, photo: &Path, layer_photo: &Path) -> PathBuf {
