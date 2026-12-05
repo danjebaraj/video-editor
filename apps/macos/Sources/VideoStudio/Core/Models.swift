@@ -58,6 +58,11 @@ struct Project: Codable, Equatable {
     var created = ""
     var modified = ""
     var intent = Intent()
+    /// `auto` (a conversation that writes the spec) or `expert` (the spec editor); absent: expert.
+    var mode = "expert"
+    /// Auto mode: what the video should be, in the user's words.
+    var prompt = ""
+    var auto = AutoState()
     var spec = ""
     var media: [MediaItem] = []
     var media_roots: [String] = []
@@ -77,7 +82,7 @@ struct Project: Codable, Equatable {
     var extra: [String: JSONValue] = [:]
 
     enum CodingKeys: String, CodingKey, CaseIterable {
-        case format, version, id, name, created, modified, intent, spec, media, media_roots, brand, models, output_configs, run_configs, runs, assistant_sessions, assistant_folders, app_capture, finish
+        case format, version, id, name, created, modified, intent, mode, prompt, auto, spec, media, media_roots, brand, models, output_configs, run_configs, runs, assistant_sessions, assistant_folders, app_capture, finish
     }
 
     init() {}
@@ -91,6 +96,9 @@ struct Project: Codable, Equatable {
         created = try c.decodeIfPresent(String.self, forKey: .created) ?? ""
         modified = try c.decodeIfPresent(String.self, forKey: .modified) ?? ""
         intent = try c.decodeIfPresent(Intent.self, forKey: .intent) ?? Intent()
+        mode = try c.decodeIfPresent(String.self, forKey: .mode) ?? "expert"
+        prompt = try c.decodeIfPresent(String.self, forKey: .prompt) ?? ""
+        auto = try c.decodeIfPresent(AutoState.self, forKey: .auto) ?? AutoState()
         spec = try c.decodeIfPresent(String.self, forKey: .spec) ?? ""
         media = try c.decodeIfPresent([MediaItem].self, forKey: .media) ?? []
         media_roots = try c.decodeIfPresent([String].self, forKey: .media_roots) ?? []
@@ -119,6 +127,9 @@ struct Project: Codable, Equatable {
         try c.encode(created, forKey: .created)
         try c.encode(modified, forKey: .modified)
         try c.encode(intent, forKey: .intent)
+        if mode != "expert" { try c.encode(mode, forKey: .mode) }
+        if !prompt.isEmpty { try c.encode(prompt, forKey: .prompt) }
+        if auto != AutoState() { try c.encode(auto, forKey: .auto) }
         try c.encode(spec, forKey: .spec)
         try c.encode(media, forKey: .media)
         try c.encode(media_roots, forKey: .media_roots)
@@ -135,6 +146,7 @@ struct Project: Codable, Equatable {
         for (k, v) in extra { try all.encode(v, forKey: AnyKey(k)) }
     }
 
+    var isAuto: Bool { mode == "auto" }
     func runConfig(_ id: String?) -> RunConfig? { run_configs.first { $0.id == id } }
     func mediaItem(_ id: String) -> MediaItem? { media.first { $0.id == id } }
 }
@@ -181,6 +193,7 @@ struct AppCapture: Codable, Equatable {
 struct CapturePermissions: Codable, Equatable {
     var screen_recording = false
     var accessibility = false
+    var automation = false
     var supported = false
 }
 

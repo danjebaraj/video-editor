@@ -103,6 +103,10 @@ enum MainMenu {
         fmt.addItem(item("Insert Island", #selector(W.insertIsland(_:)), islandKey, islandMods))
 
         _ = add("View", [
+            item("Auto Mode", #selector(W.showAutoMode(_:)), "1", [.command, .option]),
+            item("Expert Mode", #selector(W.showExpertMode(_:)), "2", [.command, .option]),
+            item("Hide Media Panel", #selector(W.toggleMediaPanel(_:)), "m", [.command, .option]),
+            sep(),
             item("Show Preview", #selector(W.togglePreview(_:)), "/"),
             item("Show Images and Diagrams Inline", #selector(W.toggleInlineRendering(_:))),
             item("Line Numbers", #selector(W.toggleLineNumbers(_:))),
@@ -111,11 +115,11 @@ enum MainMenu {
             item("Media", #selector(W.showSidebarTab(_:)), "2", [.command, .control]).with("media"),
             item("Runs", #selector(W.showSidebarTab(_:)), "3", [.command, .control]).with("runs"),
             sep(),
-            item("Assistant", #selector(W.showInspectorTab(_:)), "1", [.command, .option]).with("claude"),
-            item("Project", #selector(W.showInspectorTab(_:)), "2", [.command, .option]).with("project"),
-            item("Outputs", #selector(W.showInspectorTab(_:)), "3", [.command, .option]).with("outputs"),
-            item("Validation", #selector(W.showInspectorTab(_:)), "4", [.command, .option]).with("validation"),
-            item("Run", #selector(W.showInspectorTab(_:)), "5", [.command, .option]).with("run"),
+            item("Assistant", #selector(W.showInspectorTab(_:)), "1", [.command, .option, .control]).with("claude"),
+            item("Project", #selector(W.showInspectorTab(_:)), "2", [.command, .option, .control]).with("project"),
+            item("Outputs", #selector(W.showInspectorTab(_:)), "3", [.command, .option, .control]).with("outputs"),
+            item("Validation", #selector(W.showInspectorTab(_:)), "4", [.command, .option, .control]).with("validation"),
+            item("Run", #selector(W.showInspectorTab(_:)), "5", [.command, .option, .control]).with("run"),
             sep(),
             item("Enter Full Screen", #selector(NSWindow.toggleFullScreen(_:)), "f", [.command, .control]),
         ])

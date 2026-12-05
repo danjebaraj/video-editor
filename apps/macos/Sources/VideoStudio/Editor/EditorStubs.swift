@@ -53,7 +53,7 @@ extension EditorController {
         textView.textStorage?.setAttributes(highlighter.baseAttributes, range: full)
         resetHighlighting()
         scheduleIslandScan(now: true)
-        document.textDidChange()
+        contentChanged()
     }
 
     /// Puts the selection's context in the Assistant panel's composer.

@@ -124,7 +124,6 @@ impl RunHandle {
 /// Prepares the run folder and starts the run on its own thread. Errors here mean nothing was
 /// launched (bad run config, unwritable output folder, …).
 pub fn start_run(request: &RunRequest, env: &RunEnv, sink: Arc<dyn EventSink>) -> Result<RunHandle> {
-    let prepared = prepare(request, env)?;
     let shared = Arc::new(Shared {
         cancel: AtomicBool::new(false),
         kill: AtomicBool::new(false),
@@ -132,6 +131,10 @@ pub fn start_run(request: &RunRequest, env: &RunEnv, sink: Arc<dyn EventSink>) -
         process: Mutex::new(None),
         answers: Mutex::new(HashMap::new()),
     });
+    // Refused while the app is quitting; until the run ends, quitting stops it and waits for it.
+    let stop = shared.clone();
+    let work = crate::lifecycle::begin(move || stop.cancel.store(true, Ordering::SeqCst))?;
+    let prepared = prepare(request, env)?;
     let run_id = prepared.run_id.clone();
     let folder = prepared.folder.clone();
     let sink: Arc<dyn EventSink> = Arc::new(LoggingSink::new(&prepared.logs.join("events.ndjson"), sink));
@@ -143,6 +146,7 @@ pub fn start_run(request: &RunRequest, env: &RunEnv, sink: Arc<dyn EventSink>) -
         crate::platform::unblock_signals();
         let outcome = Driver::new(prepared, sink, thread_shared.clone(), price, project_path).drive();
         thread_shared.finished.store(true, Ordering::SeqCst);
+        drop(work);
         outcome
     })?;
     Ok(RunHandle { shared, run_id, folder, thread: Mutex::new(Some(thread)), outcome: Mutex::new(None) })
@@ -785,11 +789,16 @@ impl Driver {
                 }
                 let timeout =
                     self.p.request.question_timeout_s.or(self.p.run_config.question_timeout_s).filter(|t| *t > 0);
-                self.emit(EventKind::Question {
-                    id: request_id.clone(),
-                    questions: questions.clone(),
-                    timeout_s: timeout,
-                });
+                if self.p.request.assume_answers
+                    || !self.p.request.auto
+                    || crate::auto::is_critical_question(&questions)
+                {
+                    self.emit(EventKind::Question {
+                        id: request_id.clone(),
+                        questions: questions.clone(),
+                        timeout_s: timeout,
+                    });
+                }
                 if self.p.request.assume_answers {
                     process.deny(&request_id, ASSUME_MESSAGE);
                     self.emit(EventKind::QuestionAnswered {
@@ -802,6 +811,10 @@ impl Driver {
                         "{} asked \"{q}\" and proceeded on its own assumption (no one was asked).",
                         self.agent_short()
                     ));
+                } else if self.p.request.auto && !crate::auto::is_critical_question(&questions) {
+                    process.deny(&request_id, crate::auto::DECIDE);
+                    let q = questions.iter().map(|q| q.question.as_str()).collect::<Vec<_>>().join(" / ");
+                    self.note("note", format!("{} asked \"{q}\" and was told to decide itself.", self.agent_short()));
                 } else {
                     self.pending.insert(
                         request_id,

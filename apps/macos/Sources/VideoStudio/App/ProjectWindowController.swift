@@ -70,7 +70,19 @@ final class ProjectWindowController: NSWindowController, NSWindowDelegate, NSMen
     // MARK: Menu validation
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        // What only Expert Mode shows.
+        let expertOnly: [Selector] = [#selector(togglePreview(_:)), #selector(showSidebarTab(_:)), #selector(showInspectorTab(_:)), #selector(showFind(_:)), #selector(showReplace(_:)),
+                                      #selector(findNext(_:)), #selector(findPrevious(_:)), #selector(validateProject(_:)), #selector(dryRun(_:)), #selector(runProject(_:)),
+                                      #selector(audioReview(_:)), #selector(gatherInfo(_:)), #selector(newChatSession(_:)), #selector(insertSpecBlock(_:)), #selector(insertIsland(_:))]
+        if doc.project.isAuto, let a = item.action, expertOnly.contains(a) { return false }
         switch item.action {
+        case #selector(showAutoMode(_:)):
+            item.state = doc.project.isAuto ? .on : .off
+        case #selector(showExpertMode(_:)):
+            item.state = doc.project.isAuto ? .off : .on
+        case #selector(toggleMediaPanel(_:)):
+            item.title = doc.showMediaPanel ? "Hide Media Panel" : "Show Media Panel"
+            return doc.project.isAuto
         case #selector(togglePreview(_:)):
             item.title = doc.showPreview ? "Show Source" : "Show Preview"
         case #selector(toggleInlineRendering(_:)):
@@ -88,6 +100,7 @@ final class ProjectWindowController: NSWindowController, NSWindowDelegate, NSMen
         case #selector(formatCommand(_:)), #selector(performFormatCommand(_:)):
             // Only while the spec has focus: these carry plain shortcuts (⌘1, ⌘[, ⌥⌘↑…) that
             // would otherwise edit the spec while you type in the Assistant box or a field.
+            if doc.project.isAuto { return window?.firstResponder === doc.auto.editor.textView }
             return !doc.showPreview && doc.editor.textView.isEditable && window?.firstResponder === doc.editor.textView
         case #selector(insertSpecBlock(_:)), #selector(insertIsland(_:)):
             return !doc.showPreview && doc.editor.textView.isEditable
@@ -261,14 +274,17 @@ final class ProjectWindowController: NSWindowController, NSWindowDelegate, NSMen
         guard let name = sender.representedObject as? String else { return }
         let map: [String: FormatCommand] = ["bold": .bold, "italic": .italic, "strikethrough": .strikethrough, "code": .inlineCode, "link": .link, "h1": .heading1, "h2": .heading2, "h3": .heading3,
                                             "bullet": .bulletList, "numbered": .numberedList, "task": .taskList, "quote": .blockquote, "codeBlock": .codeBlock, "table": .table, "rule": .horizontalRule]
-        if let cmd = map[name] { doc.editor.perform(cmd) }
+        if let cmd = map[name] { formatEditor.perform(cmd) }
     }
 
     /// Format commands from the editor's own menus (table tools, context menus).
     @objc func performFormatCommand(_ sender: NSMenuItem) {
         guard let raw = sender.representedObject as? String, let cmd = FormatCommand(rawValue: raw) else { return }
-        doc.editor.perform(cmd)
+        formatEditor.perform(cmd)
     }
+
+    /// The editor the Format menu acts on.
+    private var formatEditor: EditorController { doc.project.isAuto ? doc.auto.editor : doc.editor }
 
     @objc func insertSpecBlock(_ sender: NSMenuItem) {
         guard let id = sender.representedObject as? String else { return }
@@ -279,6 +295,9 @@ final class ProjectWindowController: NSWindowController, NSWindowDelegate, NSMen
 
     // MARK: View
 
+    @objc func showAutoMode(_ sender: Any?) { doc.setMode("auto") }
+    @objc func showExpertMode(_ sender: Any?) { doc.setMode("expert") }
+    @objc func toggleMediaPanel(_ sender: Any?) { doc.showMediaPanel.toggle() }
     @objc func togglePreview(_ sender: Any?) { doc.showPreview.toggle() }
     @objc func toggleInlineRendering(_ sender: Any?) { AppSettings.shared.inlineRendering.toggle() }
     @objc func toggleLineNumbers(_ sender: Any?) { AppSettings.shared.lineNumbers.toggle() }

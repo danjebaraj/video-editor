@@ -166,6 +166,42 @@ enum Helper {
         var stderr: String
     }
 
+    /// Helpers in progress, and whether the app is quitting (then none may start).
+    private static let running = Running()
+    private final class Running: @unchecked Sendable {
+        private let lock = NSLock()
+        private var list: [Process] = []
+        private var closing = false
+        /// Starts `p` unless the app is quitting. Under the lock, so quitting can't miss it.
+        func start(_ p: Process) throws {
+            lock.lock()
+            defer { lock.unlock() }
+            guard !closing else { throw CocoaError(.userCancelled) }
+            try p.run()
+            list.append(p)
+        }
+        func ended(_ p: Process) {
+            lock.lock()
+            defer { lock.unlock() }
+            list.removeAll { $0 === p }
+        }
+        func close() -> [Process] {
+            lock.lock()
+            defer { lock.unlock() }
+            closing = true
+            return list
+        }
+    }
+
+    /// Quitting: ends the helpers the app is waiting for (one may be blocked on a Keychain prompt).
+    static func terminateAll() {
+        let left = running.close()
+        for p in left where p.isRunning { p.terminate() }
+        let deadline = Date().addingTimeInterval(1)
+        while left.contains(where: \.isRunning), Date() < deadline { usleep(20_000) }
+        for p in left where p.isRunning { kill(p.processIdentifier, SIGKILL) }
+    }
+
     /// Runs the helper to completion. Blocks: call it off the main thread.
     static func run(_ args: [String], stdin: String? = nil, cwd: URL? = nil, environment: [String: String] = [:]) -> Output {
         let p = Process()
@@ -179,7 +215,7 @@ enum Helper {
         p.standardOutput = out
         p.standardError = err
         p.standardInput = stdin == nil ? FileHandle.nullDevice : input
-        do { try p.run() } catch { return Output(status: -1, stdout: "", stderr: error.localizedDescription) }
+        do { try running.start(p) } catch { return Output(status: -1, stdout: "", stderr: error.localizedDescription) }
         if let stdin {
             input.fileHandleForWriting.write(Data(stdin.utf8))
             try? input.fileHandleForWriting.close()
@@ -187,6 +223,7 @@ enum Helper {
         let o = out.fileHandleForReading.readDataToEndOfFile()
         let e = err.fileHandleForReading.readDataToEndOfFile()
         p.waitUntilExit()
+        running.ended(p)
         return Output(status: p.terminationStatus, stdout: String(data: o, encoding: .utf8) ?? "", stderr: String(data: e, encoding: .utf8) ?? "")
     }
 

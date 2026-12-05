@@ -36,6 +36,9 @@ final class EditorController: NSObject, NSTextViewDelegate, NSTextStorageDelegat
     let highlighter = SyntaxHighlighter()
     let status = EditorStatus()
     let completion = CompletionPopup()
+    /// Set for an editor of something other than the spec (Auto mode's instruction and prompt).
+    private let onChange: (() -> Void)?
+    var isSpec: Bool { onChange == nil }
     private(set) var scan = BlockScanner()
     private var highlightedLines = IndexSet()
     private var pendingEditRange: NSRange?
@@ -67,8 +70,9 @@ final class EditorController: NSObject, NSTextViewDelegate, NSTextStorageDelegat
     var findMatches: [NSRange] = []
     var findIndex = 0
 
-    init(document: ProjectDocument, text: String) {
+    init(document: ProjectDocument, text: String, onChange: (() -> Void)? = nil) {
         self.document = document
+        self.onChange = onChange
         let tv = MarkdownTextView(usingTextLayoutManager: true)
         textView = tv
         scrollView = NSScrollView()
@@ -200,7 +204,7 @@ final class EditorController: NSObject, NSTextViewDelegate, NSTextStorageDelegat
             textView.textContainer?.containerSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         }
 
-        if s.lineNumbers {
+        if s.lineNumbers, isSpec {
             if lineNumberRuler == nil {
                 let ruler = LineNumberRulerView(controller: self)
                 scrollView.verticalRulerView = ruler
@@ -225,6 +229,18 @@ final class EditorController: NSObject, NSTextViewDelegate, NSTextStorageDelegat
         guard AppSettings.shared.softWrap else { return }
         let w = scrollView.contentSize.width
         if abs(textView.frame.width - w) > 0.5 { textView.frame.size.width = w }
+    }
+
+    /// Tells the owner of the text that it changed.
+    func contentChanged() {
+        if let onChange { onChange() } else { document.textDidChange() }
+    }
+
+    /// The height the text needs, for an editor that grows with it.
+    var contentHeight: CGFloat {
+        guard let tlm = textView.textLayoutManager else { return 0 }
+        tlm.ensureLayout(for: tlm.documentRange)
+        return tlm.usageBoundsForTextContainer.height + textView.textContainerInset.height * 2
     }
 
     // MARK: Text access
@@ -342,13 +358,13 @@ final class EditorController: NSObject, NSTextViewDelegate, NSTextStorageDelegat
             highlighter.highlight(storage: textView.textStorage!, scan: scan, lines: lo...hi)
             highlightedLines.insert(integersIn: lo...hi)
         }
-        document.textDidChange()
+        contentChanged()
         completion.textChanged(in: self)
         updateTableToolbar()
         scheduleIslandScan()
         lineNumberRuler?.needsDisplay = true
         scheduleStatusUpdate()
-        if document.showFindBar { document.windowController?.findBar.refreshMatches(keepIndex: true) }
+        if isSpec, document.showFindBar { document.windowController?.findBar.refreshMatches(keepIndex: true) }
         if inlineDisplay.isEnabled { inlineDisplay.scheduleRefresh() }
     }
 
@@ -577,6 +593,7 @@ final class EditorController: NSObject, NSTextViewDelegate, NSTextStorageDelegat
     func caretLine() -> Int { scan.line(at: textView.selectedRange().location) }
 
     private func applyPendingPosition() {
+        guard isSpec else { return }
         if let sel = document.pendingSelection {
             textView.setSelectedRange(NSRange(location: min(sel, nsText.length), length: 0))
             document.pendingSelection = nil

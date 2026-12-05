@@ -9,13 +9,22 @@ import type { ProjectDocument } from './document';
 import type { ClaudeQuestion, Hunk, Issue } from '../types';
 
 export interface ChatMessage {
-  role: 'user' | 'assistant' | 'tool' | 'note' | 'usage' | 'error' | 'question';
+  role: 'user' | 'assistant' | 'tool' | 'note' | 'usage' | 'error' | 'question' | 'auto';
   text: string;
   toolId?: string;
   detail?: string;
   failed?: boolean;
   attachment?: string;
   question?: { id: string; questions: ClaudeQuestion[]; state: 'pending' | 'answered' | 'cancelled'; answer?: string };
+  /** A row of the Auto conversation (auto-view.ts): changed spec sections, a fix round or a run. */
+  auto?: { sections?: string[]; fixed?: string[]; round?: string; undone?: boolean; run?: string };
+}
+
+/** A turn of Auto mode, as the core's `auto.*` operations return it. */
+export interface AutoTurn {
+  prompt: string;
+  spec: string;
+  auto_context: string;
 }
 
 export interface ChatSession {
@@ -61,6 +70,14 @@ export class Assistant {
   /** Extra environment for the CLI (the self test passes the fake Claude's script). */
   extraEnv: Record<string, string> = {};
 
+  /** Auto mode: the turn in progress, the file it last wrote, and what to do with it. */
+  private autoTurn = false;
+  private autoFile: string | null = null;
+  onAutoTurn: (file: string | null, ok: boolean) => void = () => {};
+  onAnswered: (answers: Record<string, string>) => void = () => {};
+  /** The session the running turn belongs to; another one may be shown meanwhile. */
+  private turnSession = '';
+
   constructor(private doc: ProjectDocument) {
     on('assistant', (d) => this.onEvent(d));
   }
@@ -81,7 +98,7 @@ export class Assistant {
     return this.sessions.value.find((s) => s.id === this.current.value) ?? this.sessions.value[0];
   }
 
-  private push(m: ChatMessage) {
+  push(m: ChatMessage) {
     this.session().messages.push(m);
     this.sessions.emit();
   }
@@ -94,7 +111,7 @@ export class Assistant {
   }
 
   newSession() {
-    const empty = this.sessions.value.find((s) => !s.messages.length);
+    const empty = this.sessions.value.find((s) => !s.messages.length && s.id !== this.doc.p.auto?.session);
     if (empty) {
       this.current.value = empty.id;
       return;
@@ -122,7 +139,7 @@ export class Assistant {
   }
 
   /** Sends one turn. `display` is what the transcript shows for it. */
-  async send(prompt: string, opts: { display?: string; selection?: { text: string; from: number; to: number } } = {}) {
+  async send(prompt: string, opts: { display?: string; selection?: { text: string; from: number; to: number }; auto?: AutoTurn; silent?: boolean } = {}) {
     if (this.running.value) return;
     // The provider selected now (Settings › Assistant); the core reads it again as the turn starts.
     if (!assistantAvailable()) {
@@ -139,20 +156,24 @@ export class Assistant {
     } catch {
       return;
     }
-    const { prompt: full, labels } = await this.compose(prompt, opts.selection);
+    const { prompt: full, labels } = opts.auto ? { prompt: opts.auto.prompt, labels: [] } : await this.compose(prompt, opts.selection);
     const attachment = labels.length ? labels.join(' · ') : undefined;
     const s = this.session();
-    this.push({ role: 'user', text: opts.display ?? prompt, attachment });
-    if (s.autoNamed && s.messages.filter((m) => m.role === 'user').length === 1) {
+    if (!opts.silent) this.push({ role: 'user', text: opts.display ?? prompt, attachment });
+    if (!opts.silent && s.autoNamed && s.messages.filter((m) => m.role === 'user').length === 1) {
       s.name = (opts.display ?? prompt).slice(0, 48);
     }
+    this.turnSession = s.id;
+    this.autoTurn = !!opts.auto;
+    this.autoFile = null;
     this.running.value = true;
     this.stopRequested = false;
     try {
       const summary = await core<{ summary: string; read_paths: string[]; media?: unknown[] }>('project.summary', { project: this.doc.p, path: this.doc.path.value, run_config: this.doc.runConfig.value || null });
       const req = {
         session_dir: `${this.sessionsDir}\\${s.id}`,
-        spec: this.getSpec(),
+        spec: opts.auto?.spec ?? this.getSpec(),
+        auto_context: opts.auto?.auto_context ?? null,
         prompt: full,
         // Claude's model; it never reaches Codex. Codex gets the project's Codex assistant model, else
         // Settings › Codex, else its own default (BUG-fond-crane-62ZP). The core picks the provider
@@ -174,6 +195,7 @@ export class Assistant {
     } catch (e) {
       this.running.value = false;
       this.push({ role: 'error', text: errorText(e) });
+      if (this.autoTurn) this.onAutoTurn(null, false);
     }
   }
 
@@ -195,6 +217,7 @@ export class Assistant {
     m.question.state = 'answered';
     m.question.answer = Object.values(answers).join('; ');
     this.sessions.emit();
+    if (this.autoTurn) this.onAnswered(answers);
     await request('assistant.answer', { token: this.token, question_id: m.question.id, answers });
   }
 
@@ -209,11 +232,12 @@ export class Assistant {
     if (d.token !== this.token) return;
     if (d.finished) return;
     const e = d.event;
-    const msgs = this.session().messages;
+    const session = this.sessions.value.find((s) => s.id === this.turnSession) ?? this.session();
+    const msgs = session.messages;
     const last = msgs[msgs.length - 1];
     switch (e?.event) {
       case 'started':
-        this.session().claudeSession = e.session_id;
+        session.claudeSession = e.session_id;
         break;
       case 'text_delta':
         if (last?.role === 'assistant' && (last as any).streaming) last.text += e.text;
@@ -247,7 +271,9 @@ export class Assistant {
         this.showTab('claude');
         break;
       case 'spec_changed':
-        this.propose(e.spec);
+        // Auto mode applies its own changes, without review
+        if (this.autoTurn) this.autoFile = e.spec;
+        else this.propose(e.spec);
         break;
       case 'usage': {
         const k = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n));
@@ -258,12 +284,13 @@ export class Assistant {
         if (!this.stopRequested) msgs.push({ role: 'error', text: e.message });
         break;
       case 'finished':
-        if (e.session_id) this.session().claudeSession = e.session_id;
+        if (e.session_id) session.claudeSession = e.session_id;
         for (const m of msgs) if (m.question?.state === 'pending') m.question.state = 'cancelled';
         if (e.stopped) msgs.push({ role: 'note', text: 'Stopped.' });
         this.running.value = false;
         this.token = null;
         this.persist();
+        if (this.autoTurn) this.onAutoTurn(this.autoFile, !!e.ok);
         break;
     }
     this.sessions.emit();

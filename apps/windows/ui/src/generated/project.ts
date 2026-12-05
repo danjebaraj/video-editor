@@ -43,6 +43,11 @@ export type Energy = ("calm" | "balanced" | "upbeat")
 export type IntentKind = (("marketing" | "product_demo" | "tutorial" | "explainer" | "social_clip" | "testimonial" | "announcement" | "event_recap" | "internal" | "app_store_preview" | "other") | "unset")
 /**
  * This interface was referenced by `Project`'s JSON-Schema
+ * via the `definition` "ProjectMode".
+ */
+export type ProjectMode = ("auto" | "expert")
+/**
+ * This interface was referenced by `Project`'s JSON-Schema
  * via the `definition` "Quality".
  */
 export type Quality = ("draft" | "final")
@@ -61,6 +66,7 @@ app_capture?: AppCapture
  */
 assistant_folders?: string[]
 assistant_sessions?: AssistantSessionRef[]
+auto?: AutoState
 brand?: (BrandRef | null)
 created: string
 /**
@@ -79,10 +85,20 @@ media?: MediaItem[]
  * Folders searched for moved media, relative to the project file or absolute.
  */
 media_roots?: string[]
+/**
+ * How the window works: a conversation that writes the spec, or the spec editor
+ * (FEAT-sweet-meadow-T9FK). Absent: Expert.
+ */
+mode?: ("auto" | "expert")
 models?: Models
 modified: string
 name: string
 output_configs?: OutputConfig[]
+/**
+ * Auto mode: what the video should be, in the user's words (Markdown). Never written by the
+ * Assistant.
+ */
+prompt?: string
 run_configs?: RunConfig[]
 runs?: RunRecord[]
 /**
@@ -112,6 +128,55 @@ claude_session?: (string | null)
 id: string
 name: string
 [k: string]: unknown
+}
+/**
+ * This interface was referenced by `Project`'s JSON-Schema
+ * via the `definition` "AutoState".
+ */
+export interface AutoState {
+/**
+ * Every question the Assistant asked in Auto mode, with the answer given.
+ */
+answers?: Answer[]
+fix_rounds?: FixRound[]
+/**
+ * Use only the media provided: nothing is recorded.
+ */
+media_only?: boolean
+/**
+ * The Auto conversation's entry in `assistant_sessions`.
+ */
+session?: (string | null)
+/**
+ * Hash of the prompt, answers and media notes the spec was last written from. When it no
+ * longer matches, the spec is stale.
+ */
+spec_source?: string
+/**
+ * Hash of the spec as the Assistant left it; a different spec was edited in Expert Mode.
+ */
+spec_written?: string
+}
+/**
+ * This interface was referenced by `Project`'s JSON-Schema
+ * via the `definition` "Answer".
+ */
+export interface Answer {
+answer: string
+asked: string
+question: string
+}
+/**
+ * One automatic fix round, kept so it can be undone.
+ * 
+ * This interface was referenced by `Project`'s JSON-Schema
+ * via the `definition` "FixRound".
+ */
+export interface FixRound {
+at: string
+round: number
+spec_before: string
+summary: string
 }
 /**
  * The preset a project uses: its library ID and a full copy taken when it was chosen.

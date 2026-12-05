@@ -2,7 +2,11 @@ import AppKit
 import Combine
 
 struct ChatMessage: Identifiable, Codable, Equatable {
-    enum Role: String, Codable { case user, assistant, tool, note, error, question, usage }
+    enum Role: String, Codable {
+        case user, assistant, tool, note, error, question, usage
+        /// Auto mode: the spec was updated (`detail`: its sections), a fix round, a run.
+        case specUpdated, fixRound, run
+    }
     enum QuestionState: String, Codable { case pending, answered, cancelled }
     var id = UUID()
     var role: Role
@@ -15,6 +19,8 @@ struct ChatMessage: Identifiable, Codable, Equatable {
     var questions: [ClaudeQuestion]?
     var answers: [String: String]?
     var questionState: QuestionState?
+    /// The run (`run`) or fix round (`fixRound`) the message is about.
+    var refID: String?
 }
 
 /// One conversation with the spec assistant. Its Claude session is resumed on every turn.
@@ -49,6 +55,10 @@ final class AssistantModel: ObservableObject {
     private var runSessionID: String?
     private var streamingMessageID: UUID?
     private var stopRequested = false
+    /// The turn in progress belongs to Auto mode: its changes are applied without review.
+    private var autoTurn = false
+    /// `spec.md` as the Auto turn left it.
+    private var autoFile: String?
     /// Extra environment for the Claude process (the self test's fake CLI).
     var extraEnv: [String: String] = [:]
 
@@ -119,6 +129,31 @@ final class AssistantModel: ObservableObject {
     private func mutate(_ id: String?, _ f: (inout ChatSession) -> Void) {
         guard let id, let i = sessions.firstIndex(where: { $0.id == id }) else { return }
         f(&sessions[i])
+    }
+
+    /// Shows a session, creating it if needed (Auto mode's conversation).
+    func select(_ id: String?) -> String {
+        if let id, sessions.contains(where: { $0.id == id }) {
+            currentID = id
+        } else {
+            newSession()
+        }
+        return currentID ?? ""
+    }
+
+    /// Adds a message to a session outside a turn.
+    func post(_ m: ChatMessage, to id: String?) {
+        mutate(id) { $0.messages.append(m) }
+        scrollTrigger += 1
+        save()
+    }
+
+    /// Why a run ended as it did, kept with its message.
+    func setRunMessage(_ runID: String, _ text: String) {
+        for si in sessions.indices {
+            for mi in sessions[si].messages.indices where sessions[si].messages[mi].refID == runID { sessions[si].messages[mi].text = text }
+        }
+        save()
     }
 
     private func append(_ m: ChatMessage) {
@@ -230,30 +265,31 @@ final class AssistantModel: ObservableObject {
 
     /// Sends a prompt in the current session. Returns false if the turn didn't start.
     @discardableResult
-    func send(_ rawText: String, displayText: String? = nil) -> Bool {
+    func send(_ rawText: String, displayText: String? = nil, auto: AutoTurn? = nil) -> Bool {
         let text = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, !isRunning else { return false }
+        guard !text.isEmpty || auto != nil, !isRunning else { return false }
         // The provider selected now (Settings › Assistant); the core reads it again as the turn starts.
         guard AppState.shared.assistantAvailable || !extraEnv.isEmpty else {
             let problem = AppState.shared.assistantSetupProblem
             Prompt.error(problem.title, detail: problem.detail)
             return false
         }
-        if document.review.pending != nil {
+        if auto == nil, document.review.pending != nil {
             Prompt.error("Review the Assistant's last change first.", detail: "Accept or reject the pending changes to the spec before sending another message.")
             return false
         }
         guard document.save() else { return false }
         if currentID == nil { newSession() }
         guard let session = current else { return false }
-        let composed = compose(text)
+        let composed: (prompt: String, labels: [String]) = auto.map { ($0.prompt, []) } ?? compose(text)
         runSessionID = session.id
         if session.autoNamed && session.messages.isEmpty {
             let name = String((displayText ?? text).replacingOccurrences(of: "\n", with: " ").prefix(48))
             mutate(session.id) { $0.name = name; $0.autoNamed = false }
         }
-        append(ChatMessage(role: .user, text: displayText ?? text, attachments: composed.labels))
-        draft = ""
+        // Auto mode's own requests (fix rounds) aren't the user's words
+        if auto == nil || !text.isEmpty { append(ChatMessage(role: .user, text: displayText ?? text, attachments: composed.labels)) }
+        if auto == nil { draft = "" }
 
         let p = document.project
         // Read as plain JSON: `media` goes back to the core untouched (HEIC photos in it get
@@ -264,7 +300,7 @@ final class AssistantModel: ObservableObject {
         let summary = summaryJSON.flatMap { j in (j["summary"] as? String).map { SummaryResult(summary: $0, read_paths: j["read_paths"] as? [String] ?? []) } }
         var request: [String: Any] = [
             "session_dir": scratch(session.id).path,
-            "spec": document.editor.text,
+            "spec": auto?.spec ?? document.editor.text,
             "prompt": composed.prompt,
             "model": document.assistantModel,
             "web_access": p.models.web_access,
@@ -280,6 +316,7 @@ final class AssistantModel: ObservableObject {
         let codexModel = p.models.codex_assistant.trimmingCharacters(in: .whitespaces)
         if !codexModel.isEmpty { request["codex_model"] = codexModel }
         if let e = p.models.effort, !e.isEmpty { request["effort"] = e }
+        if let auto { request["auto_context"] = auto.auto_context }
         if let s = session.claudeSession { request["resume"] = s }
         if Helper.exists { request["helper"] = Helper.path }
         let json = String(data: (try? JSONSerialization.data(withJSONObject: request)) ?? Data(), encoding: .utf8) ?? "{}"
@@ -294,6 +331,8 @@ final class AssistantModel: ObservableObject {
         listener = forwarder
         streamingMessageID = nil
         stopRequested = false
+        autoTurn = auto != nil
+        autoFile = nil
         isRunning = true
         save()
         return true
@@ -375,9 +414,9 @@ final class AssistantModel: ObservableObject {
             m.questionState = .pending
             append(m)
             NSApp.requestUserAttention(.informationalRequest)
-            if document.inspectorTab != .claude { document.inspectorTab = .claude }
+            if !autoTurn, document.inspectorTab != .claude { document.inspectorTab = .claude }
         case "spec_changed":
-            if let spec = e.spec { document.review.propose(spec) }
+            if autoTurn { autoFile = e.spec } else if let spec = e.spec { document.review.propose(spec) }
         case "usage":
             guard AppSettings.shared.showClaudeUsage else { break }
             var s = "\(tokens(e.input_tokens ?? 0)) in · \(tokens(e.output_tokens ?? 0)) out"
@@ -396,6 +435,10 @@ final class AssistantModel: ObservableObject {
             streamingMessageID = nil
             runSessionID = nil
             save()
+            if autoTurn {
+                autoTurn = false
+                document.auto.turnFinished(file: autoFile, ok: e.ok == true)
+            }
         default:
             break
         }
@@ -409,6 +452,7 @@ final class AssistantModel: ObservableObject {
         update(messageID) { $0.answers = answers; $0.questionState = .answered }
         let json = String(data: (try? JSONSerialization.data(withJSONObject: answers)) ?? Data(), encoding: .utf8) ?? "{}"
         try? turn.answer(questionId: qid, answersJson: json)
+        if autoTurn { document.auto.answered(answers) }
         save()
     }
 

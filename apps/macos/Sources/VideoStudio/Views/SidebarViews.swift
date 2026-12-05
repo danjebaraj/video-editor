@@ -113,7 +113,6 @@ struct MediaThumbnail: View {
 
 struct MediaList: View {
     @ObservedObject var document: ProjectDocument
-    @State private var dropTargeted = false
 
     private var groups: [(kind: String, label: String, items: [MediaItem])] {
         MediaItem.kinds.compactMap { k in
@@ -160,18 +159,29 @@ struct MediaList: View {
             .buttonStyle(.borderless)
             .padding(.horizontal, 10).frame(height: 28)
         }
-        .overlay { if dropTargeted { RoundedRectangle(cornerRadius: 6).strokeBorder(Color.accentColor, lineWidth: 2).padding(3) } }
-        .onDrop(of: [.fileURL], isTargeted: $dropTargeted) { providers in
-            Task {
-                var urls: [URL] = []
-                for p in providers {
-                    if let url = try? await p.loadItem(forTypeIdentifier: UTType.fileURL.identifier) as? URL { urls.append(url) }
-                    else if let data = try? await p.loadItem(forTypeIdentifier: UTType.fileURL.identifier) as? Data, let url = URL(dataRepresentation: data, relativeTo: nil) { urls.append(url) }
+        .modifier(MediaDrop(document: document))
+    }
+}
+
+/// Adds dropped files and folders to the project's media.
+struct MediaDrop: ViewModifier {
+    let document: ProjectDocument
+    @State private var dropTargeted = false
+
+    func body(content: Content) -> some View {
+        content
+            .overlay { if dropTargeted { RoundedRectangle(cornerRadius: 6).strokeBorder(Color.accentColor, lineWidth: 2).padding(3) } }
+            .onDrop(of: [.fileURL], isTargeted: $dropTargeted) { providers in
+                Task {
+                    var urls: [URL] = []
+                    for p in providers {
+                        if let url = try? await p.loadItem(forTypeIdentifier: UTType.fileURL.identifier) as? URL { urls.append(url) }
+                        else if let data = try? await p.loadItem(forTypeIdentifier: UTType.fileURL.identifier) as? Data, let url = URL(dataRepresentation: data, relativeTo: nil) { urls.append(url) }
+                    }
+                    await MainActor.run { _ = document.addMedia(urls) }
                 }
-                await MainActor.run { _ = document.addMedia(urls) }
+                return true
             }
-            return true
-        }
     }
 }
 
@@ -238,8 +248,8 @@ enum MediaActions {
     }
 
     static func remove(_ item: MediaItem, from document: ProjectDocument) {
-        let used = MediaLink.ids(in: document.project.spec).contains(item.id)
-        if used, !Prompt.confirm("Remove “\(item.fileName)”?", message: "The spec still refers to media:\(item.id). The file itself isn't touched.", ok: "Remove", destructive: true) { return }
+        let used = MediaLink.ids(in: document.project.spec + "\n" + document.project.prompt).contains(item.id)
+        if used, !Prompt.confirm("Remove “\(item.fileName)”?", message: "The \(document.project.isAuto ? "prompt or spec" : "spec") still refers to media:\(item.id). The file itself isn't touched.", ok: "Remove", destructive: true) { return }
         document.removeMedia(item.id)
         if document.selectedMediaID == item.id { document.selectedMediaID = nil }
     }

@@ -21,7 +21,7 @@ const STATUS_ICON: Record<string, string> = {
   cancelled: Icons.dismiss,
 };
 
-export function sidebar(w: ProjectWindow): { el: HTMLElement; tab: Signal<SidebarTab>; selectMedia(id: string): void } {
+export function sidebar(w: ProjectWindow): { el: HTMLElement; tab: Signal<SidebarTab>; selectMedia(id: string): void; thumb(m: MediaItem): HTMLElement } {
   const tab = new Signal<SidebarTab>('outline');
   const selectedMedia = new Signal<string | null>(null);
   const tabs: [SidebarTab, string, string][] = [
@@ -254,6 +254,7 @@ export function sidebar(w: ProjectWindow): { el: HTMLElement; tab: Signal<Sideba
   return {
     el,
     tab,
+    thumb: thumbFor,
     selectMedia(id: string) {
       tab.value = 'media';
       selectedMedia.value = id;

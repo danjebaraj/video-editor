@@ -405,6 +405,40 @@ struct RunInspector: View {
     }
 }
 
+/// The stages of the live run, with the current one's progress.
+struct RunStages: View {
+    @ObservedObject var runs: RunController
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            ForEach(runs.stages.filter { RunController.shows(stage: $0.id, kind: runs.kind) }) { s in
+                HStack(spacing: 8) {
+                    Group {
+                        switch s.state {
+                        case .pending: Image(systemName: "circle").foregroundStyle(.tertiary)
+                        case .active: ProgressView().controlSize(.small)
+                        case .done: Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                        case .failed: Image(systemName: "exclamationmark.circle.fill").foregroundStyle(.orange)
+                        }
+                    }
+                    .frame(width: 18)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(s.label).foregroundStyle(s.state == .pending ? Color.secondary : Color.primary)
+                        if s.state == .active {
+                            if let f = runs.fraction { ProgressView(value: f).progressViewStyle(.linear) }
+                            if !runs.progressDetail.isEmpty { Text(runs.progressDetail).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle) }
+                        }
+                    }
+                    Spacer(minLength: 0)
+                    if s.seconds > 0 { Text(Fmt.elapsed(s.seconds)).font(.caption.monospacedDigit()).foregroundStyle(.secondary) }
+                }
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel("\(s.label): \(s.state == .active ? "in progress" : s.state == .done ? "done" : s.state == .failed ? "had a failure" : "waiting")")
+            }
+        }
+    }
+}
+
 struct LiveRunView: View {
     @ObservedObject var document: ProjectDocument
     @ObservedObject var runs: RunController
@@ -464,7 +498,7 @@ struct LiveRunView: View {
                 QuestionCard(questions: q.questions, state: .pending, answers: [:], onAnswer: { runs.answer($0) }, onDismiss: nil)
                 if let t = q.timeout { Text("With no answer in \(t) s, the Assistant proceeds on its stated assumption.").font(.caption).foregroundStyle(.secondary) }
             }
-            stageList
+            RunStages(runs: runs)
             costBox
             if !runs.warnings.isEmpty {
                 VStack(alignment: .leading, spacing: 3) {
@@ -497,35 +531,6 @@ struct LiveRunView: View {
         .accessibilityLabel("Transcript")
         .accessibilityValue(showTranscript ? "expanded" : "collapsed")
         .accessibilityAddTraits(.isButton)
-    }
-
-    private var stageList: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            ForEach(runs.stages.filter { RunController.shows(stage: $0.id, kind: runs.kind) }) { s in
-                HStack(spacing: 8) {
-                    Group {
-                        switch s.state {
-                        case .pending: Image(systemName: "circle").foregroundStyle(.tertiary)
-                        case .active: ProgressView().controlSize(.small)
-                        case .done: Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
-                        case .failed: Image(systemName: "exclamationmark.circle.fill").foregroundStyle(.orange)
-                        }
-                    }
-                    .frame(width: 18)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(s.label).foregroundStyle(s.state == .pending ? Color.secondary : Color.primary)
-                        if s.state == .active {
-                            if let f = runs.fraction { ProgressView(value: f).progressViewStyle(.linear) }
-                            if !runs.progressDetail.isEmpty { Text(runs.progressDetail).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle) }
-                        }
-                    }
-                    Spacer(minLength: 0)
-                    if s.seconds > 0 { Text(Fmt.elapsed(s.seconds)).font(.caption.monospacedDigit()).foregroundStyle(.secondary) }
-                }
-                .accessibilityElement(children: .combine)
-                .accessibilityLabel("\(s.label): \(s.state == .active ? "in progress" : s.state == .done ? "done" : s.state == .failed ? "had a failure" : "waiting")")
-            }
-        }
     }
 
     private var costBox: some View {

@@ -73,6 +73,8 @@ export interface RunPlan {
 export interface Live {
   token: number;
   kind: RunKindName;
+  /** Started by Auto mode: only Critical questions reach the user. */
+  auto: boolean;
   runId: string;
   folder: string;
   model: string;
@@ -99,6 +101,8 @@ export class RunController {
   preparing = new Signal(false);
   /** Set by the window. */
   showTab: (tab: string) => void = () => {};
+  /** Set by Auto mode: a run ended and its record is in the project. */
+  onEnded: () => void = () => {};
   private continuation: RunPlan | null = null;
 
   constructor(private doc: ProjectDocument) {
@@ -176,7 +180,7 @@ export class RunController {
     }
   }
 
-  async launch(kind: RunKindName, model: string, report: Report, revise?: { previous_run: string; feedback: string }, testOptions: Record<string, unknown> = {}, audioOutput?: string, codexModel?: string) {
+  async launch(kind: RunKindName, model: string, report: Report, revise?: { previous_run: string; feedback: string }, testOptions: Record<string, unknown> = {}, audioOutput?: string, codexModel?: string, auto = false) {
     const rc = this.doc.currentRunConfig()!;
     await this.doc.save().catch(() => {});
     const request_: Record<string, unknown> = {
@@ -194,12 +198,14 @@ export class RunController {
     if (kind !== 'dry_run' && runProvider === 'codex' && codexOverride && codexOverride !== (rc.codex_production_model ?? '')) request_.codex_model = codexOverride;
     if (kind !== 'dry_run' && revise) request_.revise = revise;
     if (kind === 'audio_review' && audioOutput) request_.audio_output = audioOutput;
+    if (auto) request_.auto = true;
     if (rc.question_timeout_s) request_.question_timeout_s = rc.question_timeout_s;
     try {
       const started = await request<{ token: number; run_id: string; folder: string }>('run.start', { request: request_, options: { ...this.extraOptions, ...testOptions } });
       this.live.value = {
         token: started.token,
         kind,
+        auto,
         runId: started.run_id,
         folder: started.folder,
         model: runProvider === 'codex' ? effectiveModelLabel(this.doc.p.models, rc, kind === 'dry_run' ? 'dry_run' : 'production', kind === 'dry_run' ? null : codexOverride) : kind === 'dry_run' ? model : model || rc.production_model,
@@ -352,6 +358,7 @@ export class RunController {
     } else {
       this.showTab('run');
     }
+    this.onEnded();
   }
 
   /** The plan waiting behind the dry run findings sheet. */

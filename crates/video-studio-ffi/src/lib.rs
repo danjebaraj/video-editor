@@ -27,7 +27,7 @@ use video_studio_core::run::readiness::ReadinessReport;
 use video_studio_core::run::{start_run as core_start_run, RunEnv, RunHandle, RunRequest};
 use video_studio_core::settings::Settings;
 use video_studio_core::validation::{self, EnvProbe, ValidateInput};
-use video_studio_core::{logs, paths, spec};
+use video_studio_core::{auto, logs, paths, spec};
 
 uniffi::setup_scaffolding!();
 
@@ -124,6 +124,14 @@ pub fn store_pasted_image(project_path: String, image: Vec<u8>) -> R<String> {
     Ok(project::store_pasted_image(Utf8Path::new(&project_path), &image)?.to_string())
 }
 
+/// Quitting: stops every run and assistant turn, waits for them to end (a bounded time), and
+/// kills what is left of the processes they started. Blocks: call it off the main thread, then
+/// exit. Nothing can be started afterwards.
+#[uniffi::export]
+pub fn shutdown() -> bool {
+    core::lifecycle::shutdown(core::lifecycle::GRACE)
+}
+
 // MARK: Environment
 
 #[derive(serde::Serialize, serde::Deserialize, Clone, Default)]
@@ -148,6 +156,9 @@ fn detect_environment(settings: &Settings) -> Environment {
 struct ShellEnv {
     env: Environment,
     eleven_key_present: bool,
+    eleven_key_rejected: bool,
+    /// Recording permissions the shell supplies (its self test); normally they are read now.
+    capture: Option<core::capture::Permissions>,
     eleven_remaining: Option<u64>,
     cartesia_key_present: bool,
     /// The provider in Settings › Assistant when validation runs (FEAT-spry-alpaca-5RQZ).
@@ -184,6 +195,9 @@ impl EnvProbe for ShellEnv {
     fn eleven_key_present(&self) -> bool {
         self.eleven_key_present
     }
+    fn eleven_key_rejected(&self) -> bool {
+        self.eleven_key_rejected
+    }
     fn eleven_remaining(&self) -> Option<u64> {
         self.eleven_remaining
     }
@@ -191,7 +205,7 @@ impl EnvProbe for ShellEnv {
         self.cartesia_key_present
     }
     fn capture_permissions(&self) -> Option<core::capture::Permissions> {
-        Some(core::capture::permissions(false))
+        Some(self.capture.unwrap_or_else(|| core::capture::permissions(false)))
     }
 }
 
@@ -220,6 +234,116 @@ fn recheck_cutline(env: &mut Environment) {
             c.source = locate::build_source(Utf8Path::new(&c.path));
         }
     }
+}
+
+/// A validation of one project: the app's presets, the machine as the shell sees it, and the
+/// project's media where it is now.
+struct Validation {
+    lib: Utf8PathBuf,
+    path: Option<Utf8PathBuf>,
+    settings: Settings,
+    platforms: Platforms,
+    models: ModelList,
+    env: ShellEnv,
+    resolutions: Vec<Resolution>,
+}
+
+impl Validation {
+    fn new(args: &Value, lib: &Utf8Path, p: &Project) -> R<Validation> {
+        let path = path_arg(args, "path")?;
+        let settings = Settings::load(lib);
+        let env = ShellEnv {
+            env: environment_arg(args, &settings)?,
+            eleven_key_present: opt(args, "eleven_key_present")?.unwrap_or(false),
+            eleven_key_rejected: opt(args, "eleven_key_rejected")?.unwrap_or(false),
+            eleven_remaining: opt(args, "eleven_remaining")?,
+            cartesia_key_present: opt(args, "cartesia_key_present")?.unwrap_or(false),
+            capture: opt(args, "capture_permissions")?,
+            provider: settings.provider,
+            // The shell's latest `codex.check` when it sends one, else Codex is asked now.
+            codex: match settings.provider {
+                core::codex::Provider::Codex => Some(
+                    args.get("codex")
+                        .and_then(|v| serde_json::from_value::<core::codex::CodexStatus>(v.clone()).ok())
+                        .unwrap_or_else(|| core::codex::check(&settings.codex_path)),
+                ),
+                core::codex::Provider::Claude => None,
+            },
+        };
+        let resolutions = media::resolve_all(p, path.as_deref(), &settings.media_roots, &ShellRefs);
+        Ok(Validation {
+            lib: lib.to_owned(),
+            path,
+            platforms: Platforms::load(lib),
+            models: ModelList::load(lib),
+            settings,
+            env,
+            resolutions,
+        })
+    }
+
+    /// Checks the project, filling in its probe data.
+    fn report(&mut self, p: &mut Project, run_config: Option<&str>, kind: RunKind) -> validation::Report {
+        if let Some(c) = &self.env.env.cutline {
+            media::probe_all(p, &self.resolutions, Utf8Path::new(&c.path));
+        }
+        let rc = run_config.and_then(|id| p.run_config(id).cloned());
+        validation::validate(&ValidateInput {
+            project: p,
+            project_path: self.path.as_deref(),
+            run_config: rc.as_ref(),
+            kind,
+            settings: &self.settings,
+            platforms: &self.platforms,
+            models: &self.models,
+            library: &self.lib,
+            resolutions: &self.resolutions,
+            env: &self.env,
+            output_override: None,
+        })
+    }
+}
+
+/// Auto mode's operations (`auto.*`). Those that take `project` and `flow` hand both back.
+fn auto_call(op: &str, args: &Value, lib: &Utf8Path) -> R<String> {
+    if op == "claim" || op == "release" {
+        let (id, owner): (String, String) = (arg(args, "project_id")?, arg(args, "owner")?);
+        if op == "claim" {
+            return out(auto::claim(&id, &owner));
+        }
+        auto::release(&id, &owner);
+        return out(true);
+    }
+    let mut p = project_arg(args)?;
+    let mut flow: auto::Flow = opt(args, "flow")?.unwrap_or_default();
+    let (settings, platforms) = (Settings::load(lib), Platforms::load(lib));
+    let env = auto::Env { settings: &settings, platforms: &platforms, library: lib };
+    let result = match op {
+        "status" => json!({"stale": auto::is_stale(&p)}),
+        "send" => json!(auto::send(&mut p, &mut flow, &env, &arg::<String>(args, "text")?)),
+        "answered" => {
+            auto::answered(&mut p, &arg::<BTreeMap<String, String>>(args, "answers")?);
+            json!(true)
+        }
+        "turn_finished" => {
+            let file = opt::<String>(args, "file")?;
+            json!(auto::turn_finished(&mut p, &mut flow, file.as_deref(), opt(args, "ok")?.unwrap_or(true)))
+        }
+        "undo" => json!(auto::undo(&mut p, &mut flow, &arg::<String>(args, "at")?)),
+        "check" => {
+            let mut v = Validation::new(args, lib, &p)?;
+            if let Some(c) = &v.env.env.cutline {
+                media::probe_all(&mut p, &v.resolutions, Utf8Path::new(&c.path));
+            }
+            let running = opt(args, "turn_running")?.unwrap_or(false);
+            json!(auto::check(&mut p, &mut flow, &env, running, &mut |q| {
+                v.report(&mut q.clone(), Some(auto::RUN_CONFIG), RunKind::Production)
+            }))
+        }
+        "start" => json!(auto::start(&mut p, &mut flow, &env)),
+        other => return Err(bad(format!("unknown operation \"auto.{other}\""))),
+    };
+    out(json!({"project": p, "flow": flow, "result": result}))
 }
 
 // MARK: The dispatcher
@@ -282,7 +406,11 @@ pub fn call(method: String, args: String) -> R<String> {
             }
             let defaults = platforms.intent_defaults(kind);
             let template = opt::<String>(&args, "template")?.unwrap_or_else(|| defaults.template.clone());
-            p.spec = spec::template_for(&template, &name);
+            p.mode = opt(&args, "mode")?.unwrap_or_default();
+            // In Auto mode the Assistant writes the spec, from the same template.
+            if p.mode.is_expert() {
+                p.spec = spec::template_for(&template, &name);
+            }
             // Empty: the project follows the defaults in Settings until it chooses its own.
             p.models.assistant = String::new();
             p.models.dry_run = String::new();
@@ -557,51 +685,15 @@ pub fn call(method: String, args: String) -> R<String> {
         // Validation
         "validate" => {
             let mut p = project_arg(&args)?;
-            let path = path_arg(&args, "path")?;
-            let settings = Settings::load(&lib);
-            let platforms = Platforms::load(&lib);
-            let models = ModelList::load(&lib);
-            let env = environment_arg(&args, &settings)?;
+            let mut v = Validation::new(&args, &lib, &p)?;
             let kind: RunKind = opt(&args, "kind")?.unwrap_or(RunKind::Production);
-            let rc = opt::<String>(&args, "run_config")?.and_then(|id| p.run_config(&id).cloned());
-            let resolutions = media::resolve_all(&p, path.as_deref(), &settings.media_roots, &refs);
-            if let Some(c) = &env.cutline {
-                media::probe_all(&mut p, &resolutions, Utf8Path::new(&c.path));
-            }
-            let shell_env = ShellEnv {
-                env,
-                eleven_key_present: opt(&args, "eleven_key_present")?.unwrap_or(false),
-                eleven_remaining: opt(&args, "eleven_remaining")?,
-                cartesia_key_present: opt(&args, "cartesia_key_present")?.unwrap_or(false),
-                provider: settings.provider,
-                // The shell's latest `codex.check` when it sends one, else Codex is asked now.
-                codex: match settings.provider {
-                    core::codex::Provider::Codex => Some(
-                        args.get("codex")
-                            .and_then(|v| serde_json::from_value::<core::codex::CodexStatus>(v.clone()).ok())
-                            .unwrap_or_else(|| core::codex::check(&settings.codex_path)),
-                    ),
-                    core::codex::Provider::Claude => None,
-                },
-            };
-            let mut report = validation::validate(&ValidateInput {
-                project: &p,
-                project_path: path.as_deref(),
-                run_config: rc.as_ref(),
-                kind,
-                settings: &settings,
-                platforms: &platforms,
-                models: &models,
-                library: &lib,
-                resolutions: &resolutions,
-                env: &shell_env,
-                output_override: None,
-            });
+            let rc = opt::<String>(&args, "run_config")?;
+            let mut report = v.report(&mut p, rc.as_deref(), kind);
             if let Some(r) = opt::<ReadinessReport>(&args, "readiness")? {
                 report.add_dry_run(&r);
             }
             // Probe results are a cache worth keeping: hand the project back with them.
-            out(json!({"report": report, "project": p, "resolutions": resolutions}))
+            out(json!({"report": report, "project": p, "resolutions": v.resolutions}))
         }
         "validation.assistant_context" => {
             let report: video_studio_core::validation::Report = arg(&args, "report")?;
@@ -654,7 +746,10 @@ pub fn call(method: String, args: String) -> R<String> {
         "assistant.sessions_dir" => {
             out(assistant::sessions_dir(&lib, &arg::<String>(&args, "project_id")?).to_string())
         }
-        other => Err(bad(format!("unknown operation \"{other}\""))),
+        other => match other.strip_prefix("auto.") {
+            Some(op) => auto_call(op, &args, &lib),
+            None => Err(bad(format!("unknown operation \"{other}\""))),
+        },
     }
 }
 

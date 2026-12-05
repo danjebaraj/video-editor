@@ -13,6 +13,7 @@
   --radius-sm: 4px;
   --sidebar-w: 280px;
   --inspector-w: 400px;
+  --auto-media-w: 280px;
   --text: #1a1a1a;
   --text-muted: #5f5f5f;
   --layer: rgba(255, 255, 255, 0.5);
@@ -287,6 +288,30 @@ fluent-progress-bar { width: 100%; margin-top: 4px; }
 .log-split { display: grid; grid-template-columns: 160px 1fr; gap: 8px; }
 .log-files { max-height: 420px; overflow: auto; }
 .outputs > fluent-button { margin-top: 6px; }
+
+/* Auto mode */
+.auto-panes { display: grid; grid-template-columns: var(--auto-media-w) 4px 1fr; min-height: 0; }
+.auto-panes.no-media { grid-template-columns: 1fr; }
+.auto-main { display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--layer-alt); }
+.auto-log > *, .auto-composer > *, .auto-status > * { width: 100%; max-width: 860px; margin-left: auto; margin-right: auto; }
+.auto-status { flex: none; max-height: 45vh; overflow: auto; border-top: 1px solid var(--stroke); }
+.auto-status .run-tab.live { height: auto; max-height: 45vh; }
+.auto-status .live-transcript-body { max-height: 200px; }
+.auto-editor { border: 1px solid var(--stroke-strong); border-radius: var(--radius); background: var(--card); }
+.auto-editor .cm-editor { max-height: 40vh; }
+.auto-editor .cm-scroller { overflow: auto; min-height: 84px; }
+.auto-editor .cm-editor .cm-content { font-family: var(--font); padding: 8px 0; }
+.auto-editor.prompt .cm-scroller { min-height: 240px; }
+.auto-media-list { flex: 1; overflow: auto; display: flex; flex-direction: column; gap: 8px; }
+.auto-media-item { display: flex; flex-direction: column; gap: 4px; padding: 8px; border-radius: var(--radius); background: var(--card); }
+.auto-media-item .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.auto-media-item textarea { min-height: 30px; resize: none; }
+.auto-card { background: var(--card); border: 1px solid var(--stroke-strong); border-radius: 8px; padding: 12px; }
+.auto-card.critical, .live-pad.critical { border: 1px solid var(--danger); border-radius: 8px; padding: 12px; background: rgba(196, 43, 28, 0.08); }
+.auto-card.resolved { border-color: var(--ok); }
+.auto-card .check input { width: 18px; }
+.auto-log > .msg.user .row { justify-content: flex-end; }
+.auto-card h3 { margin: 4px 0 8px; }
 
 /* Sheets */
 dialog.sheet { border: 1px solid var(--stroke-strong); border-radius: 8px; padding: 0; width: min(560px, 92vw); max-height: 86vh; color: var(--text); background: var(--card); backdrop-filter: blur(40px); box-shadow: 0 32px 64px rgba(0,0,0,0.28), 0 2px 21px rgba(0,0,0,0.22); }

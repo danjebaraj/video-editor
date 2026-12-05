@@ -621,6 +621,7 @@ fn cmd_validate(project: &Utf8Path, config: Option<&str>, dry_run: bool, json: b
             revise: None,
             audio_output: None,
             assume_answers: true,
+            auto: false,
             question_timeout_s: None,
             validation: Some(report.clone()),
         };
@@ -787,6 +788,7 @@ fn cmd_run(
                 revise: None,
                 audio_output: None,
                 assume_answers: yes,
+                auto: false,
                 question_timeout_s: None,
                 validation: Some(report.clone()),
             };
@@ -841,6 +843,7 @@ fn cmd_run(
             revise: None,
             audio_output: audio_review.clone().filter(|o| !o.is_empty()),
             assume_answers: yes,
+            auto: false,
             question_timeout_s: None,
             validation: Some(report),
         };
@@ -908,11 +911,20 @@ fn cmd_list(project: &Utf8Path, as_json: bool) -> i32 {
                 json!({"id": rc.id, "name": rc.name, "production_model": rc.production_model, "quality": rc.quality, "dry_run_first": rc.dry_run_first, "output_folder": rc.output_root(&p.name, Some(&settings.default_output_folder)), "outputs": outs})
             })
             .collect();
-        println!("{}", serde_json::to_string_pretty(&json!({"project": {"id": p.id, "name": p.name, "intent": p.intent, "path": l.path}, "run_configs": configs, "media": res})).unwrap_or_default());
+        println!("{}", serde_json::to_string_pretty(&json!({"project": {"id": p.id, "name": p.name, "intent": p.intent, "path": l.path, "mode": p.mode, "spec_stale": !p.mode.is_expert() && video_studio_core::auto::is_stale(p)}, "run_configs": configs, "media": res})).unwrap_or_default());
         return 0;
     }
     println!("{}  ({})", p.name, l.path);
     println!("Intent: {}", p.intent.describe());
+    if p.mode.is_expert() {
+        println!("Mode: Expert");
+    } else {
+        let stale = video_studio_core::auto::is_stale(p);
+        println!(
+            "Mode: Auto{}",
+            if stale { " (the spec is older than the prompt, answers or media notes)" } else { "" }
+        );
+    }
     if let Some(b) = &p.brand {
         println!("Brand: {}", b.snapshot.name);
     }

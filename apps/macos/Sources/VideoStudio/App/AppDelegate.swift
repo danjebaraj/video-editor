@@ -95,9 +95,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let names = running.map(\.doc.displayName).joined(separator: ", ")
             guard Prompt.confirm("A run is in progress.", message: "Quitting stops the run for \(names). Partial outputs and logs are kept.", ok: "Stop and Quit", destructive: true) else { return .terminateCancel }
         }
-        UserDefaults.standard.set(controllers.map(\.doc.fileURL.path), forKey: "openProjects")
+        // A self test quits for real, but shares its defaults with the installed app.
+        if ProcessInfo.processInfo.environment["VS_SELFTEST"] == nil {
+            UserDefaults.standard.set(controllers.map(\.doc.fileURL.path), forKey: "openProjects")
+        }
         for c in controllers { c.doc.close() }
-        return .terminateNow
+        // Stopping only asks: exiting now would leave agents and helpers running under launchd.
+        // The core waits for them, then kills what is left (at most about 10 seconds).
+        Task.detached {
+            Helper.terminateAll()
+            _ = shutdown()
+            // Through the run loop: the main queue is blocked when Quit came from a main-queue task.
+            RunLoop.main.perform(inModes: [.common, .modalPanel]) {
+                MainActor.assumeIsolated { NSApp.reply(toApplicationShouldTerminate: true) }
+            }
+            CFRunLoopWakeUp(CFRunLoopGetMain())
+        }
+        return .terminateLater
     }
 
     // MARK: Projects
@@ -149,13 +163,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     /// Creates a project file from a template and opens it.
-    func createProject(name: String, intent: String, intentOther: String?, template: String?, templateFile: URL?, at url: URL) {
+    func createProject(name: String, intent: String, intentOther: String?, template: String?, templateFile: URL?, mode: String = "auto", at url: URL) {
         do {
             var p: Project
             if let templateFile {
                 p = try Core.run("project.from_template", ["path": templateFile.path, "name": name])
+                p.mode = mode
             } else {
-                p = try Core.run("project.new", ["name": name, "intent": intent, "intent_other": intentOther, "template": template])
+                p = try Core.run("project.new", ["name": name, "intent": intent, "intent_other": intentOther, "template": template, "mode": mode])
             }
             p = try Core.run("project.save", ["project": Core.arg(p), "path": url.path])
             show(ProjectDocument(project: p, url: url))

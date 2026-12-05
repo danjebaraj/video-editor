@@ -179,8 +179,8 @@ export async function newProject() {
   if (!path) return;
   try {
     const project = r.fromTemplate
-      ? await core('project.from_template', { path: r.fromTemplate, name })
-      : await core('project.new', { name, intent, intent_other: intent === 'other' ? other : null, template });
+      ? { ...(await core('project.from_template', { path: r.fromTemplate, name })), mode: 'auto' }
+      : await core('project.new', { name, intent, intent_other: intent === 'other' ? other : null, template, mode: 'auto' });
     await core('project.save', { project, path });
     await request('shell.add_recent', { path });
     await request('shell.open_window', { kind: 'project', path });

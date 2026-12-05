@@ -177,7 +177,7 @@ The **New Project** sheet asks for:
 
 ![The project window: the sidebar (Outline, Media, Runs), the spec editor and the inspector (Assistant, Project, Outputs, Validation, Run)](images/project-window.png)
 
-Switch the sidebar with ⌃⌘1, ⌃⌘2 and ⌃⌘3, and the inspector with ⌥⌘1 to ⌥⌘5.
+Switch the sidebar with ⌃⌘1, ⌃⌘2 and ⌃⌘3, and the inspector with ⌃⌥⌘1 to ⌃⌥⌘5.
 
 **Toolbar**, left to right:
 
@@ -197,6 +197,12 @@ Switch the sidebar with ⌃⌘1, ⌃⌘2 and ⌃⌘3, and the inspector with ⌥
 **Status bar:** *N spec notes* lists live problems in the spec, and clicking one jumps to its line. It also shows the word count and estimated spoken length (at the reading speed in Settings › General), and the cursor position.
 
 ---
+
+### Auto and Expert
+
+New projects open in **Auto** mode: a conversation with the Assistant. Describe the video, attach media on the left and answer its questions. The Assistant writes the spec, fixes what validation finds, and offers **Start** when the project is ready. Only a problem you alone can solve, such as a missing ElevenLabs key or recording permission, stops it.
+
+The rest of this guide describes **Expert** mode, where you edit the spec yourself. Switch with the toolbar, or with ⌥⌘1 (Auto) and ⌥⌘2 (Expert). Nothing is lost either way, and projects made before Auto mode open in Expert.
 
 ## 5. Writing the spec
 
@@ -297,7 +303,7 @@ An island marks part of the spec with a name, so you can point the Assistant at 
 
 ## 6. Working with the Assistant
 
-The **Assistant** tab (⌥⌘1) is a chat with a spec assistant. It is driven by the provider chosen in Settings › Assistant, Claude Code or Codex. The Assistant works on a copy of the spec, and each change comes back to you for approval. It can read your attached media notes and ask you questions.
+The **Assistant** tab (⌃⌥⌘1) is a chat with a spec assistant. It is driven by the provider chosen in Settings › Assistant, Claude Code or Codex. The Assistant works on a copy of the spec, and each change comes back to you for approval. It can read your attached media notes and ask you questions.
 
 ### Starting points
 
@@ -467,7 +473,7 @@ New run configs take their model, credit cap, quality and web access from Settin
 
 ## 10. The Project inspector
 
-The **Project** tab (⌥⌘2) holds everything about this video that isn't the spec itself.
+The **Project** tab (⌃⌥⌘2) holds everything about this video that isn't the spec itself.
 
 ![The Project tab: the intent, finish, models and app recording](images/project-inspector.png)
 
@@ -842,7 +848,7 @@ Each provider is set up in its own pane, Settings › Claude and Settings › Co
 | Settings | ⌘, | Send to Assistant | ⌘Return |
 | App Library | ⇧⌘L | Source / Preview | ⌘/ |
 | Bold / Italic | ⌘B / ⌘I | Outline / Media / Runs | ⌃⌘1 / 2 / 3 |
-| Strikethrough | ⇧⌘X | Assistant / Project / Outputs | ⌥⌘1 / 2 / 3 |
+| Strikethrough | ⇧⌘X | Assistant / Project / Outputs | ⌃⌥⌘1 / 2 / 3 |
 | Inline Code / Link | ⌘E / ⌘K | Validation / Run | ⌥⌘4 / 5 |
 | Heading 1–6 / Paragraph | ⌘1–⌘6 / ⌘0 | Find / Replace | ⌘F / ⌥⌘F |
 | Numbered / Bulleted / Task list | ⇧⌘7 / 8 / 9 | Find Next / Previous | ⌘G / ⇧⌘G |

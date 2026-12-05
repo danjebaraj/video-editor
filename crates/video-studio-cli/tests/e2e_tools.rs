@@ -583,6 +583,7 @@ fn assistant_edits_arrive_as_hunks_and_accepted_hunks_reach_the_spec() {
         project_summary: "Project: Launch teaser".into(),
         helper: Some(VIDEO_STUDIO.into()),
         extra_env,
+        auto_context: None,
         media: Vec::new(),
         cutline: None,
     };
@@ -694,6 +695,7 @@ fn assistant_can_be_stopped() {
         project_summary: String::new(),
         helper: None,
         extra_env,
+        auto_context: None,
         media: Vec::new(),
         cutline: None,
     };
@@ -763,6 +765,7 @@ fn a_question_answered_in_the_app_reaches_claude_and_revise_resumes_the_session(
         revise: None,
         audio_output: None,
         assume_answers: false,
+        auto: false,
         question_timeout_s: None,
         validation: None,
     };
@@ -863,6 +866,7 @@ fn a_question_times_out_onto_the_assumption_and_a_turn_limit_fails_the_run() {
         revise: None,
         audio_output: None,
         assume_answers: false,
+        auto: false,
         question_timeout_s: Some(1),
         validation: None,
     };
@@ -998,6 +1002,7 @@ fn a_run_lists_viewable_copies_in_its_manifest_and_prompt() {
         revise: None,
         audio_output: None,
         assume_answers: false,
+        auto: false,
         question_timeout_s: None,
         validation: None,
     };
@@ -1040,6 +1045,7 @@ fn the_assistant_gets_viewable_copies_in_its_session_folder() {
         project_summary: "Project: Launch teaser".into(),
         helper: None,
         extra_env,
+        auto_context: None,
         media: vec![photo_entry("m-photo", Some(&photo))],
         cutline: Some(FAKE_CUTLINE.into()),
     };
@@ -1133,6 +1139,7 @@ fn a_revision_under_the_other_provider_starts_fresh_with_the_runs_context() {
         revise: None,
         audio_output: None,
         assume_answers: true,
+        auto: false,
         question_timeout_s: None,
         validation: None,
     };

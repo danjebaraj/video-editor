@@ -20,10 +20,12 @@ export interface SlashBlock {
   command: string;
   title: string;
   snippet: string;
+  /** Runs instead of inserting the snippet (the typed command is removed first). */
+  run?: (editor: SpecEditor) => void;
 }
 
 /** The Just Notes slash commands that aren't spec blocks (MarkdownCore/SlashCommands.swift). */
-const FORMATTING: SlashBlock[] = [
+export const FORMATTING: SlashBlock[] = [
   { command: 'h1', title: 'Heading 1', snippet: '# {{Heading}}' },
   { command: 'h2', title: 'Heading 2', snippet: '## {{Heading}}' },
   { command: 'h3', title: 'Heading 3', snippet: '### {{Heading}}' },
@@ -79,6 +81,23 @@ export interface EditorHost {
   addPastedImage(base64: string): Promise<string | null>;
 }
 
+/** A smaller editor for a message or the prompt: no gutters, its own slash commands. */
+export interface TextOptions {
+  label: string;
+  placeholder: string;
+  blocks: SlashBlock[];
+}
+
+/** The files dropped on an element, as paths. */
+export function droppedPaths(e: DragEvent): string[] {
+  const paths = [...(e.dataTransfer?.files ?? [])].map((f) => (f as any).path as string | undefined).filter((p): p is string => !!p);
+  const uri = e.dataTransfer?.getData('text/uri-list');
+  if (!paths.length && uri) {
+    for (const u of uri.split(/\r?\n/)) if (u.startsWith('file:///')) paths.push(decodeURIComponent(u.slice(8)).replace(/\//g, '\\'));
+  }
+  return paths;
+}
+
 export class SpecEditor {
   view: EditorView;
   private readOnly = new Compartment();
@@ -86,14 +105,13 @@ export class SpecEditor {
   private suppress = false;
   private blocks: SlashBlock[] = [];
 
-  constructor(parent: HTMLElement, text: string, private host: EditorHost) {
-    core<SlashBlock[]>('spec.slash_blocks').then((b) => (this.blocks = b)).catch(() => {});
+  constructor(parent: HTMLElement, text: string, private host: EditorHost, small?: TextOptions) {
+    if (small) this.blocks = small.blocks;
+    else core<SlashBlock[]>('spec.slash_blocks').then((b) => (this.blocks = b)).catch(() => {});
     const extensions: Extension[] = [
-      lineNumbers(),
-      highlightActiveLineGutter(),
+      small ? [] : [lineNumbers(), highlightActiveLineGutter(), highlightActiveLine(), lintGutter()],
       history(),
       drawSelection(),
-      highlightActiveLine(),
       bracketMatching(),
       closeBrackets(),
       highlightSelectionMatches(),
@@ -101,11 +119,10 @@ export class SpecEditor {
       syntaxHighlighting(highlight),
       syntaxHighlighting(defaultHighlightStyle, { fallback: true }),
       search({ top: true }),
-      lintGutter(),
       autocompletion({ override: [(c) => this.slash(c)], icons: false }),
       this.readOnly.of(EditorState.readOnly.of(false)),
       this.wrap.of(EditorView.lineWrapping),
-      cmPlaceholder('Describe the video: scenes, voice-over, shots, music and the call to action. Type / for blocks.'),
+      cmPlaceholder(small?.placeholder ?? 'Describe the video: scenes, voice-over, shots, music and the call to action. Type / for blocks.'),
       keymap.of([
         { key: 'Tab', run: (v) => this.tableTab(v, 1) },
         { key: 'Shift-Tab', run: (v) => this.tableTab(v, -1) },
@@ -134,7 +151,7 @@ export class SpecEditor {
         drop: (e, view) => this.drop(e, view),
         paste: (e, view) => this.paste(e, view),
       }),
-      EditorView.contentAttributes.of({ 'aria-label': 'Spec editor', spellcheck: 'true' }),
+      EditorView.contentAttributes.of({ 'aria-label': small?.label ?? 'Spec editor', spellcheck: 'true' }),
     ];
     this.view = new EditorView({ state: EditorState.create({ doc: text, extensions }), parent });
   }
@@ -243,6 +260,11 @@ export class SpecEditor {
       label: `/${b.command}`,
       detail: b.title,
       apply: (view: EditorView, _c: Completion, from: number, to: number) => {
+        if (b.run) {
+          view.dispatch({ changes: { from, to } });
+          b.run(this);
+          return;
+        }
         if (b.command === 'date' || b.command === 'time') {
           const d = new Date();
           const s = b.command === 'date' ? d.toISOString().slice(0, 10) : d.toTimeString().slice(0, 5);
@@ -332,17 +354,18 @@ export class SpecEditor {
   // MARK: Drop and paste
 
   private drop(e: DragEvent, view: EditorView): boolean {
-    const files = [...(e.dataTransfer?.files ?? [])];
-    const paths = files.map((f) => (f as any).path as string | undefined).filter((p): p is string => !!p);
-    const uri = e.dataTransfer?.getData('text/uri-list');
-    if (!paths.length && uri) {
-      for (const u of uri.split(/\r?\n/)) if (u.startsWith('file:///')) paths.push(decodeURIComponent(u.slice(8)).replace(/\//g, '\\'));
-    }
+    const paths = droppedPaths(e);
     if (!paths.length) return false;
     e.preventDefault();
     const pos = view.posAtCoords({ x: e.clientX, y: e.clientY }) ?? view.state.selection.main.head;
     this.host.addMedia(paths).then((ids) => this.insertMediaRefs(ids, paths, pos));
     return true;
+  }
+
+  /** Inserts text at the cursor. */
+  insert(text: string) {
+    this.view.dispatch(this.view.state.replaceSelection(text));
+    this.view.focus();
   }
 
   insertMediaRefs(ids: string[], paths: string[] = [], pos?: number) {

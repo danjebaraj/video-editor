@@ -286,8 +286,8 @@ export class ProjectDocument {
   }
 
   async removeMedia(id: string) {
-    if (this.p.spec.includes(`media:${id}`)) {
-      const c = await confirm(`Remove ${id}?`, 'The spec still refers to it. The file itself isn’t touched.', ['Remove', 'Cancel'], true);
+    if (this.p.spec.includes(`media:${id}`) || this.p.prompt?.includes(`media:${id}`)) {
+      const c = await confirm(`Remove ${id}?`, 'The prompt or the spec still refers to it. The file itself isn’t touched.', ['Remove', 'Cancel'], true);
       if (c !== 0) return;
     }
     this.update((p) => (p.media = p.media.filter((m) => m.id !== id)));
@@ -365,20 +365,27 @@ export class ProjectDocument {
 
   // MARK: Validation
 
+  /** What validation needs to know besides the project: where it is and this computer's state. */
+  machine(): Record<string, unknown> {
+    return {
+      path: this.path.value,
+      eleven_key_present: keyStatus.value?.present ?? false,
+      eleven_remaining: null,
+      environment: environment.value,
+      // With Codex selected, validation checks the shared Codex status (FEAT-spry-alpaca-5RQZ).
+      codex: provider() === 'codex' ? codexStatus.value : null,
+    };
+  }
+
   async validate(kind: 'production' | 'dry_run' | 'audio_review' = 'production', readiness?: Readiness | null): Promise<Report | null> {
     this.validating.value = true;
     try {
       await this.save().catch(() => {});
       const r = await core<{ report: Report; project: Project; resolutions: Resolution[] }>('validate', {
         project: this.p,
-        path: this.path.value,
+        ...this.machine(),
         kind,
         run_config: this.runConfig.value || null,
-        eleven_key_present: keyStatus.value?.present ?? false,
-        eleven_remaining: null,
-        environment: environment.value,
-        // With Codex selected, validation checks the shared Codex status (FEAT-spry-alpaca-5RQZ).
-        codex: provider() === 'codex' ? codexStatus.value : null,
         readiness: readiness ?? null,
       });
       // probes are a cache worth keeping

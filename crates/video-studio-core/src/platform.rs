@@ -360,9 +360,12 @@ impl ProcessGroup {
     /// kill-on-close Job Object, joined before the child runs, so nothing it starts escapes.
     pub fn spawn(cmd: &mut Command) -> std::io::Result<Child> {
         Self::configure(cmd);
+        // the lock is held across the spawn, so `kill_owned` can't miss a child being started
+        let mut owned = OWNED.lock().unwrap();
         let child = cmd.spawn()?;
         #[cfg(windows)]
         windows::adopt(&child)?;
+        owned.insert(child.id());
         Ok(child)
     }
 
@@ -406,12 +409,24 @@ impl ProcessGroup {
     /// The tree's root has been reaped: forget it. On Windows this closes its job, which ends
     /// anything it left running.
     pub fn release(pid: u32) {
+        OWNED.lock().unwrap().remove(&pid);
         #[cfg(windows)]
         windows::release(pid);
-        #[cfg(not(windows))]
-        let _ = pid;
+    }
+
+    /// Kills every tree started by [`ProcessGroup::spawn`] that hasn't been released: what is
+    /// left when the app quits (BUG-frank-koala-TEA9). Returns how many there were.
+    pub fn kill_owned() -> usize {
+        let pids: Vec<u32> = OWNED.lock().unwrap().iter().copied().collect();
+        for pid in &pids {
+            Self::kill_pid(*pid);
+        }
+        pids.len()
     }
 }
+
+/// The roots of the process trees this process started and hasn't reaped.
+static OWNED: Mutex<std::collections::BTreeSet<u32>> = Mutex::new(std::collections::BTreeSet::new());
 
 /// A command that runs `exe` directly. On Windows an npm `.cmd` shim (`claude.cmd`) is resolved
 /// to the script it starts, so arguments aren't parsed again by `cmd.exe`.

@@ -13,7 +13,8 @@ import type { ProjectWindow } from '../window';
 import type { RunRecord, RunResults, LogFile, OutputFile, BlockingInput } from '../../types';
 import { kindLabel } from '../runs';
 
-export function runTab(w: ProjectWindow): HTMLElement {
+/** `status`: only the live run, with the transcript folded away (Auto mode's status window). */
+export function runTab(w: ProjectWindow, status = false): HTMLElement {
   const root = h('div', { class: 'run-tab' });
   const sub = new Signal<'results' | 'summary' | 'logs'>('results');
   let results: RunResults | null = null;
@@ -21,7 +22,7 @@ export function runTab(w: ProjectWindow): HTMLElement {
   let timer: number | undefined;
   // The live inspector is rebuilt on every update; the Transcript's open state and reading position
   // live here so a rebuild keeps them (FEAT-humble-parrot-M68S).
-  let transcriptOpen = true;
+  let transcriptOpen = !status;
   const itemKeys = new WeakMap<object, number>();
   let nextKey = 1;
   const keyOf = (t: object) => {
@@ -40,6 +41,10 @@ export function runTab(w: ProjectWindow): HTMLElement {
     if (timer !== undefined) {
       clearInterval(timer);
       timer = undefined;
+    }
+    if (status) {
+      clear(root);
+      return;
     }
     const rec = w.runs.selected();
     if (!rec) {
@@ -98,7 +103,7 @@ export function runTab(w: ProjectWindow): HTMLElement {
         transcriptOpen = !transcriptOpen;
         renderLive();
       },
-    }, h('span', { class: 'chevron', 'aria-hidden': 'true' }, transcriptOpen ? '▾' : '▸'), ' Transcript');
+    }, h('span', { class: 'chevron', 'aria-hidden': 'true' }, transcriptOpen ? '▾' : '▸'), status ? ' Details' : ' Transcript');
     const body = transcriptOpen
       ? h('div', { class: 'live-transcript-body transcript small', id: 'live-transcript-body', role: 'log', 'aria-label': 'Transcript entries', tabindex: '0' },
           l.transcript.map((t) => {
@@ -113,7 +118,7 @@ export function runTab(w: ProjectWindow): HTMLElement {
       h('div', { class: `live-details${transcriptOpen ? ' capped' : ''}` },
         h('div', { class: 'tab-header' }, h('strong', null, kindLabel(l.kind)), h('span', { class: 'muted' }, ` · ${modelName(l.model)} · ${elapsed(secs)}`), h('span', { class: 'grow' }), h('span', { class: 'muted small' }, l.status)),
         l.question
-          ? h('div', { class: 'live-pad' }, questionCard(l.question.questions, (a) => w.runs.answer(a)), l.question.timeout_s ? h('p', { class: 'hint' }, `With no answer in ${l.question.timeout_s} s, the Assistant proceeds on its stated assumption.`) : null)
+          ? h('div', { class: `live-pad${l.auto ? ' critical' : ''}` }, l.auto ? h('strong', { class: 'danger' }, icon(Icons.error), ' Critical · Blocks the run') : null, questionCard(l.question.questions, (a) => w.runs.answer(a)), l.question.timeout_s ? h('p', { class: 'hint' }, `With no answer in ${l.question.timeout_s} s, the Assistant proceeds on its stated assumption.`) : null)
           : null,
         stages,
         h('dl', { class: 'estimates' },
@@ -245,30 +250,6 @@ export function runTab(w: ProjectWindow): HTMLElement {
         button('Copy Path', () => copyText(o.path))));
   }
 
-  function outputCard(o: OutputFile): HTMLElement {
-    const verdictCls = o.qa_verdict === 'pass' ? 'ok' : o.qa_verdict === 'warnings' ? 'warn' : o.qa_verdict === 'fail' ? 'danger' : 'muted';
-    let player: HTMLElement | null = null;
-    if (o.exists) {
-      const vid = h('video', { controls: true, preload: 'metadata', class: 'player', 'aria-label': `${o.output_name} preview` }) as HTMLVideoElement;
-      request<string>('shell.allow_media', { files: [o.path, ...(o.poster ? [o.poster] : [])], add: true }).catch(() => {});
-      request<string>('shell.media_url', { path: o.path }).then((u) => (vid.src = u)).catch(() => {});
-      if (o.poster) request<string>('shell.media_url', { path: o.poster }).then((u) => (vid.poster = u)).catch(() => {});
-      player = vid;
-    }
-    return h('article', { class: 'output-card', 'aria-label': o.output_name },
-      h('div', { class: 'row' }, h('strong', null, o.output_name), h('span', { class: 'muted small' }, ` ${o.platform} · ${o.width}×${o.height}`), o.incomplete ? h('span', { class: 'badge warn' }, 'Incomplete') : null, h('span', { class: 'grow' }), h('span', { class: `badge ${verdictCls}` }, `QA ${o.qa_verdict || 'none'}`)),
-      player ?? h('p', { class: 'muted' }, 'This file wasn’t produced.'),
-      o.exists ? h('div', { class: 'muted small' }, `${duration(o.duration_s)} · ${bytes(o.bytes)} · ${fileName(o.path)}`) : null,
-      o.qa_findings.length ? h('ul', { class: 'small qa' }, o.qa_findings.map((f) => h('li', { class: f.severity.toLowerCase().startsWith('err') ? 'danger' : 'warn' }, `${f.check}: ${f.message}`))) : null,
-      o.exists ? h('div', { class: 'row wrap' },
-        button('Reveal in File Explorer', () => request('shell.reveal', { path: o.path })),
-        button('Open', () => request('shell.open', { path: o.path })),
-        button('Open With…', () => request('shell.open', { path: o.path, application: '' })),
-        button('Copy Path', () => copyText(o.path)),
-        o.captions_srt ? button('Captions', () => request('shell.open', { path: o.captions_srt })) : null) : null,
-    );
-  }
-
   function summary(): HTMLElement {
     const r = results!;
     const rd = r.readiness;
@@ -354,6 +335,31 @@ export function runTab(w: ProjectWindow): HTMLElement {
   }
 
   return root;
+}
+
+/** One finished output: player, details and file actions. */
+export function outputCard(o: OutputFile): HTMLElement {
+  const verdictCls = o.qa_verdict === 'pass' ? 'ok' : o.qa_verdict === 'warnings' ? 'warn' : o.qa_verdict === 'fail' ? 'danger' : 'muted';
+  let player: HTMLElement | null = null;
+  if (o.exists) {
+    const vid = h('video', { controls: true, preload: 'metadata', class: 'player', 'aria-label': `${o.output_name} preview` }) as HTMLVideoElement;
+    request<string>('shell.allow_media', { files: [o.path, ...(o.poster ? [o.poster] : [])], add: true }).catch(() => {});
+    request<string>('shell.media_url', { path: o.path }).then((u) => (vid.src = u)).catch(() => {});
+    if (o.poster) request<string>('shell.media_url', { path: o.poster }).then((u) => (vid.poster = u)).catch(() => {});
+    player = vid;
+  }
+  return h('article', { class: 'output-card', 'aria-label': o.output_name },
+    h('div', { class: 'row' }, h('strong', null, o.output_name), h('span', { class: 'muted small' }, ` ${o.platform} · ${o.width}×${o.height}`), o.incomplete ? h('span', { class: 'badge warn' }, 'Incomplete') : null, h('span', { class: 'grow' }), h('span', { class: `badge ${verdictCls}` }, `QA ${o.qa_verdict || 'none'}`)),
+    player ?? h('p', { class: 'muted' }, 'This file wasn’t produced.'),
+    o.exists ? h('div', { class: 'muted small' }, `${duration(o.duration_s)} · ${bytes(o.bytes)} · ${fileName(o.path)}`) : null,
+    o.qa_findings.length ? h('ul', { class: 'small qa' }, o.qa_findings.map((f) => h('li', { class: f.severity.toLowerCase().startsWith('err') ? 'danger' : 'warn' }, `${f.check}: ${f.message}`))) : null,
+    o.exists ? h('div', { class: 'row wrap' },
+      button('Reveal in File Explorer', () => request('shell.reveal', { path: o.path })),
+      button('Open', () => request('shell.open', { path: o.path })),
+      button('Open With…', () => request('shell.open', { path: o.path, application: '' })),
+      button('Copy Path', () => copyText(o.path)),
+      o.captions_srt ? button('Captions', () => request('shell.open', { path: o.captions_srt })) : null) : null,
+  );
 }
 
 export async function exportLogs(folder: string) {

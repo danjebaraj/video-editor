@@ -65,6 +65,7 @@ impl World {
             cutline: None,
             helper: None,
             extra_env,
+            auto_context: None,
         }
     }
 

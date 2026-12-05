@@ -174,6 +174,9 @@ pub struct Permissions {
     pub screen_recording: bool,
     /// Clicking, typing, menus and window sizing.
     pub accessibility: bool,
+    /// Finding, selecting and raising windows: Automation › System Events (macOS).
+    #[serde(default)]
+    pub automation: bool,
     /// False where driving apps isn't implemented yet.
     pub supported: bool,
 }
@@ -473,12 +476,12 @@ impl FakeBackend {
             log: log.into(),
             recording: env(FAKE_RECORDING_ENV),
             ffmpeg: env("CUTLINE_FFMPEG"),
-            granted: Permissions { screen_recording: true, accessibility: true, supported: true },
+            granted: Permissions { screen_recording: true, accessibility: true, automation: true, supported: true },
         }
     }
     /// Reports these permissions instead.
     pub fn with_permissions(mut self, screen_recording: bool, accessibility: bool) -> Self {
-        self.granted = Permissions { screen_recording, accessibility, supported: true };
+        self.granted = Permissions { screen_recording, accessibility, automation: true, supported: true };
         self
     }
     /// The fake recorder copies `video` instead of writing placeholder bytes, and `record wait`

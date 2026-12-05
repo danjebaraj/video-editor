@@ -253,8 +253,11 @@ impl ClaudeProcess {
                     Err(_) => break -1,
                 }
             };
-            // On Windows this closes the tree's job: nothing Claude started outlives it.
-            ProcessGroup::release(out_shared.child.lock().unwrap().id());
+            // Nothing Claude started (hooks, helpers, cutline) outlives it. On Windows releasing
+            // closes the tree's job.
+            let pid = out_shared.child.lock().unwrap().id();
+            ProcessGroup::kill_pid(pid);
+            ProcessGroup::release(pid);
             out_shared.exited.store(true, Ordering::SeqCst);
             remove_prompt_file();
             let stderr = err_text.lock().unwrap().clone();

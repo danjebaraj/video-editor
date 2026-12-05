@@ -158,6 +158,12 @@ final class RunController: ObservableObject {
         }
     }
 
+    /// Auto mode's Start: production with the Auto run config, without the confirmation sheet.
+    func startAuto(report: ValidationReport, revise: (runID: String, feedback: String)?) {
+        guard !isRunning, !isPreparing, let rc = document.project.runConfig(AutoModel.runConfig) else { return }
+        launch(RunPlan(runConfig: rc, outputs: [], report: report, outputFolder: "", model: rc.production_model, dryRunFirst: false, revise: revise, codexModel: rc.codex_production_model), kind: "production", auto: true)
+    }
+
     /// Dry run only (Validate › Dry Run).
     func requestDryRun() {
         guard !isRunning, !isPreparing, let rc = document.selectedRunConfig else { return }
@@ -183,7 +189,7 @@ final class RunController: ObservableObject {
         launch(f.plan, kind: "production")
     }
 
-    private func launch(_ plan: RunPlan, kind: String) {
+    private func launch(_ plan: RunPlan, kind: String, auto: Bool = false) {
         guard document.save() else { return }
         var request: [String: Any] = [
             "project_path": document.fileURL.path,
@@ -192,6 +198,7 @@ final class RunController: ObservableObject {
             "assume_answers": false,
             "validation": Core.arg(plan.report),
         ]
+        if auto { request["auto"] = true }
         // The provider is read from Settings as the run starts; a Claude model isn't sent to Codex,
         // and a Codex model isn't sent to Claude (BUG-fond-crane-62ZP). Dry runs use the project's.
         let provider = AppState.shared.provider
@@ -223,8 +230,10 @@ final class RunController: ObservableObject {
                 self.liveFolder = run.folder()
                 self.document.runHistoryChanged()
                 self.document.selectedRunID = run.runId()
+                if auto { self.document.auto.runStarted(run.runId()) }
                 let outcomeJSON = await Task.detached { run.wait() }.value
                 self.finished(Core.decode(RunOutcome.self, from: outcomeJSON), plan: plan)
+                if auto { self.document.auto.runFinished(self.lastOutcome) }
             } catch {
                 self.transcript.append(TranscriptItem(role: "error", text: error.localizedDescription))
                 self.statusLine = "Couldn't start"

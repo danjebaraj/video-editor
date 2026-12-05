@@ -205,6 +205,10 @@ pub trait EnvProbe {
     fn free_space(&self, path: &Utf8Path) -> Option<u64>;
     fn is_writable(&self, path: &Utf8Path) -> bool;
     fn eleven_key_present(&self) -> bool;
+    /// ElevenLabs refused the stored key when it was last used.
+    fn eleven_key_rejected(&self) -> bool {
+        false
+    }
     /// Remaining ElevenLabs credits, when the key is present and the API answers.
     fn eleven_remaining(&self) -> Option<u64>;
     /// Whether a Cartesia key is stored (it speaks the voice-over when Settings › Voice says so).
@@ -611,6 +615,8 @@ fn check_cutline_env(c: &mut Ctx, input: &ValidateInput, est: &mut Estimates, ne
             c.add("eleven_key_missing", None, Severity::Warning, "environment", "There is no ElevenLabs API key for music, sound effects and word timings".into(), Some("Cartesia speaks the voice-over, but generated music and sound effects need ElevenLabs, and without it the timing of the words comes from cutline's own transcription. Add the key in Settings › ElevenLabs, or attach the music as a file.".into()), FixLink::target("settings", "elevenlabs"));
         } else if !env.eleven_key_present() {
             c.add("eleven_key_missing", None, Severity::Blocker, "environment", "The spec needs generated audio, but there is no ElevenLabs API key".into(), Some("Add the key in Settings › ElevenLabs, or attach recorded voice-over and music files and mark their roles.".into()), FixLink::target("settings", "elevenlabs"));
+        } else if env.eleven_key_rejected() {
+            c.add("eleven_key_rejected", None, Severity::Blocker, "environment", "ElevenLabs rejected the API key".into(), Some("The spec needs generated audio. Enter a valid key in Settings › ElevenLabs, or attach recorded voice-over and music files.".into()), FixLink::target("settings", "elevenlabs"));
         } else if let Some(remaining) = env.eleven_remaining() {
             est.eleven_remaining = Some(remaining);
             if remaining < est.eleven_credits {
@@ -895,7 +901,7 @@ fn check_run_needs(c: &mut Ctx, input: &ValidateInput, outputs: &[ResolvedOutput
     if let Some(first) = recorded.first() {
         let n = recorded.len();
         let scenes = if n == 1 { "1 scene asks".to_string() } else { format!("{n} scenes ask") };
-        if !p.app_capture.enabled {
+        if !p.capture_allowed() {
             c.add(
                 "capture_off",
                 None,
@@ -906,12 +912,26 @@ fn check_run_needs(c: &mut Ctx, input: &ValidateInput, outputs: &[ResolvedOutput
                 FixLink::line(first.line),
             );
         } else if let Some(perm) = input.env.capture_permissions().filter(|perm| perm.supported) {
+            if cfg!(windows) && !perm.screen_recording {
+                // not a permission to grant: this Windows has no graphics capture
+                c.add(
+                    "capture_unsupported",
+                    None,
+                    Severity::Warning,
+                    "environment",
+                    "This computer can't record apps".into(),
+                    Some(format!("{scenes} for a recording, which needs Windows graphics capture. Attach the recordings as media instead.")),
+                    FixLink::line(first.line),
+                );
+            }
             // One warning per permission, so each can be fixed with its own button.
             for (ok, key, name, what) in [
                 (perm.screen_recording, "screen_recording", "Screen & System Audio Recording", "record the screen"),
                 (perm.accessibility, "accessibility", "Accessibility", "click, type and use menus in other apps"),
+                (perm.automation, "automation", "Automation › System Events", "find and raise the app's windows"),
             ] {
-                if ok {
+                // on Windows none of these can be granted; `capture_unsupported` covers it
+                if ok || cfg!(windows) {
                     continue;
                 }
                 c.add(
@@ -1576,7 +1596,7 @@ impl Default for FakeEnv {
             eleven_key: true,
             cartesia_key: false,
             eleven_remaining: Some(1_000_000),
-            capture: Some(crate::capture::Permissions { screen_recording: true, accessibility: true, supported: true }),
+            capture: Some(crate::capture::Permissions { screen_recording: true, accessibility: true, automation: true, supported: true }),
             provider: Default::default(),
             codex: None,
         }
@@ -1774,7 +1794,7 @@ mod tests {
         f.project.spec = format!("{GOOD_SPEC}\n## Scene 3: Demo\n- **Duration:** 30 s\n- **Record:** Safari, open the pricing page\n\nAll outputs get burned-in captions.\n");
         assert!(!f.run().issues.iter().any(|i| i.rule.starts_with("capture_")));
         f.env.capture =
-            Some(crate::capture::Permissions { screen_recording: true, accessibility: false, supported: true });
+            Some(crate::capture::Permissions { screen_recording: true, accessibility: false, automation: true, supported: true });
         let r = f.run();
         let found: Vec<&Issue> = r.issues.iter().filter(|i| i.rule == "capture_permission").collect();
         assert_eq!(found.len(), 1, "only the missing permission is reported");
@@ -1788,10 +1808,10 @@ mod tests {
             Some(FixLink { kind: "permission".into(), target: Some("accessibility".into()), line: None })
         );
         f.env.capture =
-            Some(crate::capture::Permissions { screen_recording: false, accessibility: false, supported: true });
+            Some(crate::capture::Permissions { screen_recording: false, accessibility: false, automation: true, supported: true });
         assert_eq!(f.run().issues.iter().filter(|i| i.rule == "capture_permission").count(), 2);
         f.env.capture =
-            Some(crate::capture::Permissions { screen_recording: false, accessibility: false, supported: false });
+            Some(crate::capture::Permissions { screen_recording: false, accessibility: false, automation: false, supported: false });
         assert!(
             !f.run().issues.iter().any(|i| i.rule == "capture_permission"),
             "not on platforms without app recording"

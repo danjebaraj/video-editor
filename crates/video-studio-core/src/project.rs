@@ -10,6 +10,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::auto::{AutoState, ProjectMode};
 use crate::brand::BrandRef;
 use crate::media::MediaItem;
 use crate::presets::OutputConfig;
@@ -30,6 +31,16 @@ pub struct Project {
     pub modified: String,
     #[serde(default)]
     pub intent: Intent,
+    /// How the window works: a conversation that writes the spec, or the spec editor
+    /// (FEAT-sweet-meadow-T9FK). Absent: Expert.
+    #[serde(default, skip_serializing_if = "ProjectMode::is_expert")]
+    pub mode: ProjectMode,
+    /// Auto mode: what the video should be, in the user's words (Markdown). Never written by the
+    /// Assistant.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub prompt: String,
+    #[serde(default, skip_serializing_if = "AutoState::is_default")]
+    pub auto: AutoState,
     /// The video spec as plain Markdown.
     #[serde(default)]
     pub spec: String,
@@ -65,6 +76,12 @@ pub struct Project {
 }
 
 impl Project {
+    /// Whether runs may drive and record apps: the project's App recording, unless Auto mode was
+    /// told to use only the media provided.
+    pub fn capture_allowed(&self) -> bool {
+        self.app_capture.enabled && !self.auto.media_only
+    }
+
     /// The finish in force: the project's own, or the one in Settings.
     pub fn finish_or(&self, settings: &crate::settings::Settings) -> crate::finish::Finish {
         self.finish.clone().unwrap_or_else(|| settings.finish.clone()).clamped()
@@ -499,6 +516,9 @@ impl Project {
             created: now.clone(),
             modified: now,
             intent: Intent::default(),
+            mode: ProjectMode::default(),
+            prompt: String::new(),
+            auto: AutoState::default(),
             spec: String::new(),
             media: Vec::new(),
             media_roots: Vec::new(),

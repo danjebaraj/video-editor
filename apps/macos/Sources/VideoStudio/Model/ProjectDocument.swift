@@ -65,6 +65,8 @@ final class ProjectDocument: ObservableObject, Identifiable {
     @Published var sidebarTab: SidebarTab = .outline
     @Published var showPreview = false { didSet { if showPreview != oldValue { previewChanged() } } }
     @Published var showFindBar = false
+    /// Auto mode's Media panel (remembered for new windows).
+    @Published var showMediaPanel = UserDefaults.standard.object(forKey: "autoMediaPanel") as? Bool ?? true { didSet { UserDefaults.standard.set(showMediaPanel, forKey: "autoMediaPanel") } }
     @Published var findShowsReplace = false
     @Published var selectedRunConfigID: String? { didSet { if selectedRunConfigID != oldValue { refreshOutputs() } } }
     @Published var selectedRunID: String?
@@ -82,6 +84,7 @@ final class ProjectDocument: ObservableObject, Identifiable {
     private(set) lazy var runs = RunController(document: self)
     private(set) lazy var assistant = AssistantModel(document: self)
     private(set) lazy var review = SpecReview(document: self)
+    private(set) lazy var auto = AutoModel(document: self)
     weak var windowController: ProjectWindowController?
 
     /// The project as last read from or written to disk, to tell our edits from external ones.
@@ -132,6 +135,20 @@ final class ProjectDocument: ObservableObject, Identifiable {
         markDirty()
         refreshOutputs()
         scheduleDerived()
+    }
+
+    /// Takes a project the core changed, the spec included (Auto mode).
+    func adopt(_ p: Project) {
+        let spec = p.spec
+        update { $0 = p }
+        if editor.text != spec { editor.replaceAllText(spec, undoable: false) }
+    }
+
+    /// Switches the window between Auto and Expert. Nothing is lost either way.
+    func setMode(_ mode: String) {
+        guard project.mode != mode else { return }
+        update { $0.mode = mode }
+        if mode == "auto" { auto.opened() }
     }
 
     /// Called by the editor after every text change.
@@ -529,6 +546,18 @@ final class ProjectDocument: ObservableObject, Identifiable {
 
     // MARK: Validation (spec §11)
 
+    /// The project and what the app knows about this computer, for the core's checks.
+    var validationArgs: Core.Args {
+        let app = AppState.shared
+        var args: Core.Args = ["project": Core.arg(project), "path": fileURL.path, "eleven_key_present": app.keyStatus.present,
+                               "eleven_key_rejected": app.keyStatus.error?.contains("rejected") == true,
+                               "cartesia_key_present": app.cartesiaKeyStatus.present, "eleven_remaining": app.keyStatus.remaining.map { NSNumber(value: $0) }]
+        if let env = app.environment { args["environment"] = Core.arg(env) }
+        // With Codex selected, validation checks the shared Codex status (FEAT-spry-alpaca-5RQZ).
+        if app.usesCodex, let codex = app.codexStatus { args["codex"] = Core.arg(codex) }
+        return args
+    }
+
     /// Runs the static checks for the selected run config and shows the report.
     @discardableResult
     func validate(kind: String = "production", readiness: ReadinessReport? = nil, show: Bool = true) async -> ValidationReport? {
@@ -537,12 +566,9 @@ final class ProjectDocument: ObservableObject, Identifiable {
         defer { isValidating = false }
         if show { inspectorTab = .validation }
         save()
-        let app = AppState.shared
-        var args: Core.Args = ["project": Core.arg(project), "path": fileURL.path, "kind": kind, "run_config": selectedRunConfig?.id,
-                               "eleven_key_present": app.keyStatus.present, "cartesia_key_present": app.cartesiaKeyStatus.present, "eleven_remaining": app.keyStatus.remaining.map { NSNumber(value: $0) }]
-        if let env = app.environment { args["environment"] = Core.arg(env) }
-        // With Codex selected, validation checks the shared Codex status (FEAT-spry-alpaca-5RQZ).
-        if app.usesCodex, let codex = app.codexStatus { args["codex"] = Core.arg(codex) }
+        var args = validationArgs
+        args["kind"] = kind
+        args["run_config"] = selectedRunConfig?.id
         if let readiness { args["readiness"] = Core.arg(readiness) }
         guard let r: ValidateResult = try? await Core.async("validate", args) else {
             banner = .error("Validation couldn't run.")
@@ -676,5 +702,6 @@ final class ProjectDocument: ObservableObject, Identifiable {
         watcher = nil
         runs.stop()
         assistant.stop()
+        auto.closed()
     }
 }

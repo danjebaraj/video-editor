@@ -130,7 +130,7 @@ pub fn project_summary(project: &Project, outputs: &[ResolvedOutput], manifest: 
         }
     }
     let cap = &project.app_capture;
-    s.push_str(&if !cap.enabled {
+    s.push_str(&if !project.capture_allowed() {
         "App recording: off. Production runs can't drive or record apps; every shot must come from the attached media.\n".to_string()
     } else if cap.apps.is_empty() {
         "App recording: on. During production, Claude Code can open desktop apps and web apps on this computer, operate them and record the screen.\n".to_string()
@@ -373,7 +373,7 @@ fn capture_section(input: &PromptInput) -> String {
         return "Apps aren't driven or recorded in an Audio Review: only the soundtrack is built. Where the spec has app footage that isn't attached, hold its place with `video-studio standin video --out captures/<name>.mov --seconds <n>` so the timing (and any sound tied to it) is right.\n".into();
     }
     let cap = &input.project.app_capture;
-    if !cap.enabled {
+    if !input.project.capture_allowed() {
         return "App recording is turned off for this project: you cannot drive or record apps. If the spec asks for footage of an app that isn't in the media manifest, do not fake it: say exactly which shots are missing (in summary.md under Known issues, or under missing_media in a dry run) and that the user can turn on Project › App recording or attach recordings.\n".into();
     }
     let apps = if cap.apps.is_empty() {
@@ -681,7 +681,12 @@ pub fn assistant_system_prompt(
     reference_paths: &[String],
     web_access: bool,
     heic: HeicTool<'_>,
+    auto_context: Option<&str>,
 ) -> String {
+    let review = match auto_context {
+        Some(_) => "The app applies your changes directly, so leave parts of the file that still hold exactly as they are.",
+        None => "The user reviews every change you make as a diff and accepts or rejects each hunk, so keep edits focused and leave the rest of the file exactly as it is.",
+    };
     let mut extra = if read_paths.is_empty() {
         String::new()
     } else {
@@ -720,7 +725,7 @@ pub fn assistant_system_prompt(
     extra.push_str("\n- Any other folder is outside this session. If the user points you at one, tell them to add it with the Folders button under the message box, then try again.");
     format!(
         "You are helping the user write the spec for a video in Syncfusion Video Studio. The spec is the Markdown file spec.md in your working folder {folder}. When it is complete, another Claude session turns it into a finished video with cutline (a declarative video editor) and ElevenLabs (voice and music), so the spec must say clearly what the video shows and says.\n\
-         - Edit only spec.md. The user reviews every change you make as a diff and accepts or rejects each hunk, so keep edits focused and leave the rest of the file exactly as it is.{extra}\n\
+         - Edit only spec.md. {review}{extra}\n\
          - {shell}{}\n\
          - {HEIC_NOTE} The copies are in {PREVIEWS}/ in your working folder.{heic_more}\n\
          - Media is referenced as `media:<id>`: write `![label](media:<id>)` to place an item. Use only IDs from the list below; never invent one. If the video needs footage that isn't attached and can't be recorded from an app (see the next point), say so in the spec in words.\n\
@@ -730,13 +735,22 @@ pub fn assistant_system_prompt(
          - How the video is finished is not written in the spec unless this video should differ: transitions between scenes, cuts on the music's beat, a short lead-in before the first word, and how the music fades in and out come from Settings › Finish (or Project › Finish) and every run applies them. In a `music` block describe the mood and tempo; the run asks for a steady beat it can cut to.\n\
          - When you need the user to choose or to tell you something only they know (audience, length, tone, call to action, must-include shots), use the AskUserQuestion tool rather than guessing.\n\
          - Replace `{{{{…}}}}` template placeholders with real content or remove them.\n\n\
-         About this project:\n{project_summary}",
-        if web_access { "\n- Web search and fetch are available when facts need checking." } else { "" }
+         About this project:\n{project_summary}{}",
+        if web_access { "\n- Web search and fetch are available when facts need checking." } else { "" },
+        auto_context.map(|c| format!("\n\n{c}")).unwrap_or_default()
     )
 }
 
+/// What to find out about a video, shared by "Gather missing info" and Auto mode.
+macro_rules! clarify_topics {
+    () => {
+        "Find what a video editor would still need to know to produce this video well: audience, length, tone, the call to action, must-include shots, and anything ambiguous."
+    };
+}
+pub const CLARIFY_TOPICS: &str = clarify_topics!();
+
 /// The prompt behind the "Gather missing info" action (spec §4.3).
-pub const GATHER_INFO_PROMPT: &str = "Read spec.md and find what a video editor would still need to know to produce this video well: audience, length, tone, the call to action, must-include shots, what each scene shows, missing narration, placeholders left from the template, and anything ambiguous. Interview me about the gaps with the AskUserQuestion tool, a few questions at a time, most important first. Then fold my answers into spec.md.";
+pub const GATHER_INFO_PROMPT: &str = concat!("Read spec.md. ", clarify_topics!(), " Also look for what each scene shows, missing narration and placeholders left from the template. Interview me about the gaps with the AskUserQuestion tool, a few questions at a time, most important first. Then fold my answers into spec.md.");
 
 #[cfg(test)]
 mod tests {
@@ -1142,6 +1156,7 @@ mod tests {
             &["/briefs".to_string()],
             false,
             HeicTool::None,
+            None,
         );
         assert!(
             s.contains("Edit only spec.md")
@@ -1157,7 +1172,7 @@ mod tests {
             s.contains("App recording: on.") && s.contains("- **Record:**") && s.contains("cutline is not involved")
         );
         assert!(s.contains("can't run shell commands") && !s.contains("cutline still"));
-        assert!(assistant_system_prompt("/s".into(), "", &[], &[], true, HeicTool::None).contains("Web search"));
+        assert!(assistant_system_prompt("/s".into(), "", &[], &[], true, HeicTool::None, None).contains("Web search"));
     }
 
     /// BUG-0001: HEIC photos outside the media list (a media or reference folder) can be opened
@@ -1171,6 +1186,7 @@ mod tests {
             &[],
             false,
             HeicTool::Still(Utf8Path::new("/Applications/Video Studio.app/cutline")),
+            None,
         );
         assert!(s.contains("only shell command you may run is `cutline still`"), "{s}");
         // BUG-0002: the exact command with the absolute copies folder, and no shell tricks
@@ -1192,6 +1208,7 @@ mod tests {
             &[],
             false,
             HeicTool::Outdated(Utf8Path::new("/usr/local/bin/cutline")),
+            None,
         );
         assert!(s.contains("can't run shell commands"), "{s}");
         assert!(!s.contains("only shell command you may run"), "{s}");

@@ -105,15 +105,15 @@ struct InspectorSection<Content: View>: View {
 
 /// Project › App recording: whether production runs may drive and record apps, which apps, and
 /// whether macOS allows it.
-/// The two macOS permissions a run needs to drive and record apps.
+/// The macOS permissions a run needs to drive and record apps.
 enum CapturePermission: String {
     case screenRecording = "screen_recording"
-    case accessibility
+    case accessibility, automation
 
-    var title: String { self == .screenRecording ? "Screen Recording" : "Accessibility" }
-    private var pane: String { self == .screenRecording ? "Privacy_ScreenCapture" : "Privacy_Accessibility" }
+    var title: String { self == .screenRecording ? "Screen Recording" : self == .accessibility ? "Accessibility" : "Automation" }
+    private var pane: String { self == .screenRecording ? "Privacy_ScreenCapture" : self == .accessibility ? "Privacy_Accessibility" : "Privacy_Automation" }
 
-    private var service: String { self == .screenRecording ? "ScreenCapture" : "Accessibility" }
+    private var service: String { self == .screenRecording ? "ScreenCapture" : self == .accessibility ? "Accessibility" : "AppleEvents" }
 
     /// Registers the app with macOS for this permission, so it is already in the list, then
     /// opens that list in System Settings. All that is left for the user is the switch.
@@ -137,6 +137,12 @@ enum CapturePermission: String {
         case .accessibility:
             let prompt = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
             _ = AXIsProcessTrustedWithOptions([prompt: true] as CFDictionary)
+        case .automation:
+            // Asking puts the app in the list. It waits for the answer, so not on the main thread.
+            Task.detached {
+                let target = NSAppleEventDescriptor(bundleIdentifier: "com.apple.systemevents")
+                if let desc = target.aeDesc { _ = AEDeterminePermissionToAutomateTarget(desc, typeWildCard, typeWildCard, true) }
+            }
         }
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?\(pane)") { NSWorkspace.shared.open(url) }
     }
@@ -171,7 +177,8 @@ struct AppRecordingSection: View {
                 if let p = permissions, p.supported {
                     permissionRow("Screen recording", ok: p.screen_recording, permission: .screenRecording)
                     permissionRow("Accessibility (click and type)", ok: p.accessibility, permission: .accessibility)
-                    if !p.screen_recording || !p.accessibility {
+                    permissionRow("Automation (System Events)", ok: p.automation, permission: .automation)
+                    if !p.screen_recording || !p.accessibility || !p.automation {
                         Button("Re-check") { refresh() }.controlSize(.small)
                         Text("Allow opens System Settings with Syncfusion Video Studio in the list, switched off: turn its switch on. If it was already on, that was for an earlier build of the app, and Allow replaces it. For screen recording, macOS then offers to quit and reopen the app.")
                             .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)

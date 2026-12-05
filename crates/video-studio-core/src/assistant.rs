@@ -63,6 +63,9 @@ pub struct AssistantRequest {
     /// Extra environment for the Claude Code process (proxies, test doubles).
     #[serde(default)]
     pub extra_env: BTreeMap<String, String>,
+    /// Auto mode's instructions (`auto::context`). Changes are then applied without review.
+    #[serde(default)]
+    pub auto_context: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -173,6 +176,8 @@ pub struct CodexSetup {
 
 /// What Codex is told on top of the assistant's instructions: its tools are not Claude's, and the
 /// editor document is never its to write.
+const CODEX_REVIEW: &str =
+    "The app shows your change to the user hunk by hunk and only the hunks they accept reach their document.";
 pub const CODEX_ASSISTANT_NOTE: &str = "\n\n## Working in Codex\n\n- You run as Codex inside Syncfusion Video Studio. Your working folder is a scratch copy: edit only `spec.md` there (with apply_patch). The app shows your change to the user hunk by hunk and only the hunks they accept reach their document. Writes anywhere else are refused.\n- Media and reference folders are read-only.\n- When you need a decision from the user, ask with the request_user_input tool and wait for the answer.\n- Commands other than `cutline still` (when it is offered) are refused; don't try other tools to get around a refusal.";
 
 /// The session folder, the policy and the prompt context shared by both providers.
@@ -243,6 +248,7 @@ fn prepare_session(request: &AssistantRequest) -> Result<Session> {
             (None, Some(c)) => crate::run::prompt::HeicTool::Outdated(c),
             (None, None) => crate::run::prompt::HeicTool::None,
         },
+        request.auto_context.as_deref(),
     );
     Ok(Session { dir, spec_path, cutline, read_paths, reference_paths, policy, policy_file, system_prompt })
 }
@@ -337,7 +343,15 @@ pub fn start_codex(
         shell_env: Default::default(),
         model: codex.model.clone(),
         effort: crate::codex::agent::codex_effort(request.effort.as_deref()),
-        developer_instructions: format!("{}{CODEX_ASSISTANT_NOTE}", s.system_prompt),
+        developer_instructions: {
+            let note = match request.auto_context {
+                Some(_) => {
+                    CODEX_ASSISTANT_NOTE.replace(CODEX_REVIEW, "The app applies your change to the document directly.")
+                }
+                None => CODEX_ASSISTANT_NOTE.to_string(),
+            };
+            format!("{}{note}", s.system_prompt)
+        },
         resume_thread,
         writable_roots: vec![s.dir.clone()],
         web_access: request.web_access,
@@ -376,6 +390,14 @@ fn follow(
         process: Mutex::new(Some(process.clone())),
         answers: Mutex::new(HashMap::new()),
     });
+    let stop = shared.clone();
+    let work = match crate::lifecycle::begin(move || stop.stop.store(true, Ordering::SeqCst)) {
+        Ok(w) => w,
+        Err(e) => {
+            process.kill();
+            return Err(e);
+        }
+    };
     let thread_shared = shared.clone();
     let original = request.spec.clone();
     let Session { dir, spec_path, policy, policy_file, .. } = s;
@@ -519,6 +541,7 @@ fn follow(
         *thread_shared.process.lock().unwrap() = None;
         thread_shared.finished.store(true, Ordering::SeqCst);
         emit(AssistantEvent::Finished { ok: ok && !stopped, stopped, session_id: session });
+        drop(work);
     })?;
     Ok(AssistantHandle { shared, thread: Mutex::new(Some(thread)) })
 }

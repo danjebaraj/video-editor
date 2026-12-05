@@ -90,6 +90,13 @@ extension EditorController {
 
     /// Runs a slash command after its `/query` text has been removed.
     func runSlashCommand(_ cmd: SlashCommand, typed: String) {
+        if !isSpec {
+            switch cmd.id {
+            case "media": return pickProjectMedia()
+            case "length", "audience", "tone", "cta": return insert("**\(cmd.title):** ")
+            default: break
+            }
+        }
         if cmd.id == "codeblock" {
             completion.showLanguages(in: self, anchor: textView.selectedRange().location)
             return
@@ -104,6 +111,25 @@ extension EditorController {
         }
         guard let fc = FormatCommand.fromSlash(cmd.id) else { return }
         perform(fc)
+    }
+
+    /// `/media` in the instruction box: a menu of the project's media, inserted as a link.
+    private func pickProjectMedia() {
+        let menu = NSMenu()
+        for item in document.project.media {
+            let i = NSMenuItem(title: item.fileName, action: #selector(insertProjectMedia(_:)), keyEquivalent: "")
+            i.target = self
+            i.representedObject = MediaLink.markdown(id: item.id, alt: item.fileName)
+            i.image = NSImage(systemSymbolName: MediaItem.symbol(item.kind), accessibilityDescription: nil)
+            menu.addItem(i)
+        }
+        if menu.items.isEmpty { menu.addItem(withTitle: "Add media on the left first", action: nil, keyEquivalent: "") }
+        let caret = rect(forCharacterAt: textView.selectedRange().location)
+        menu.popUp(positioning: nil, at: NSPoint(x: caret.minX, y: caret.maxY + 4), in: textView)
+    }
+
+    @objc private func insertProjectMedia(_ sender: NSMenuItem) {
+        if let link = sender.representedObject as? String { insert(link) }
     }
 
     /// Inserts one of the structured spec blocks (spec §5) and selects its first placeholder.

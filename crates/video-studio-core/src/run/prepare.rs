@@ -145,6 +145,10 @@ pub struct RunRequest {
     /// stated assumption and the question is logged.
     #[serde(default)]
     pub assume_answers: bool,
+    /// Auto mode (FEAT-sweet-meadow-T9FK): the run decides everything itself; only questions about
+    /// a Critical issue reach the user.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub auto: bool,
     /// Seconds a question waits before Claude proceeds on its assumption (0 or absent: forever).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub question_timeout_s: Option<u32>,
@@ -467,8 +471,7 @@ pub fn prepare(request: &RunRequest, env: &RunEnv) -> Result<Prepared> {
         base_url: env.eleven_base_url.clone(),
         test_api_key: env.eleven_test_key.clone(),
         capture: project
-            .app_capture
-            .enabled
+            .capture_allowed()
             .then(|| crate::capture::CaptureSettings { apps: project.app_capture.apps.clone() }),
         // Codex's sandbox blocks the key store and the network: ElevenLabs calls go to the host
         relay_dir: codex_exe.is_some().then(|| logs.join(super::relay::DIR)),
@@ -482,7 +485,7 @@ pub fn prepare(request: &RunRequest, env: &RunEnv) -> Result<Prepared> {
         write_files: None,
         cutline: Some(Utf8PathBuf::from(&env.cutline.path)),
         helper: Some(env.helper.clone()),
-        capture: project.app_capture.enabled && request.kind != RunKind::AudioReview,
+        capture: project.capture_allowed() && request.kind != RunKind::AudioReview,
         audio_review: request.kind == RunKind::AudioReview,
         path_dirs: vec![bin.clone()],
         web_access: rc.web_access,
@@ -534,7 +537,7 @@ pub fn prepare(request: &RunRequest, env: &RunEnv) -> Result<Prepared> {
     let has_cartesia_key = env.cartesia_test_key.is_some() || env.cartesia_key_present;
     let voice_choosing =
         eleven::voices::choosing_from(provider, env.settings.eleven_voice_preference, env.settings.eleven_voice_gender);
-    let system = super::prompt::system_prompt(&super::prompt::PromptInput {
+    let mut system = super::prompt::system_prompt(&super::prompt::PromptInput {
         project: &project,
         run_config: &rc,
         kind: request.kind,
@@ -553,6 +556,9 @@ pub fn prepare(request: &RunRequest, env: &RunEnv) -> Result<Prepared> {
         finish: &finish,
         codex: codex_exe.is_some(),
     });
+    if request.auto {
+        system.push_str(crate::auto::RUN_RULES);
+    }
     let mut prompt = super::prompt::user_prompt(request.kind, request.revise.as_ref(), previous.as_ref());
     // A revision under the other provider can't continue the earlier conversation: it starts a
     // fresh session from the run's files (FEAT-spry-alpaca-5RQZ).

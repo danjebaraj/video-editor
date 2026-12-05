@@ -65,6 +65,15 @@ public enum SlashCommandCatalog {
         SlashCommand("island", "Island (named region for the assistant)", aliases: ["fragment", "region"], symbol: "square.dashed.inset.filled"),
     ]
 
+    /// Commands of Auto mode's instruction box: the prompt's own fields, then plain formatting.
+    public static let prompt: [SlashCommand] = [
+        SlashCommand("media", "Media", aliases: ["attach", "clip"], symbol: "paperclip"),
+        SlashCommand("length", "Length", aliases: ["duration"], symbol: "timer"),
+        SlashCommand("audience", "Audience", symbol: "person.2"),
+        SlashCommand("tone", "Tone", symbol: "theatermasks"),
+        SlashCommand("cta", "Call to action", aliases: ["calltoaction"], symbol: "hand.point.up.left"),
+    ] + all.filter { ["h1", "h2", "h3", "bullet", "numbered", "todo", "quote", "codeblock", "table", "url"].contains($0.id) }
+
     /// Fuzzy score: higher is better; nil means no match. Matches subsequences of name, aliases and title.
     public static func score(_ query: String, _ candidate: String) -> Int? {
         let q = Array(query.lowercased()), c = Array(candidate.lowercased())
@@ -83,8 +92,8 @@ public enum SlashCommandCatalog {
     }
 
     /// Filters and ranks commands for a query (text typed after `/`).
-    public static func filter(_ query: String, onFirstLine: Bool = true) -> [SlashCommand] {
-        let pool = all.filter { onFirstLine || !$0.firstLineOnly }
+    public static func filter(_ query: String, onFirstLine: Bool = true, in commands: [SlashCommand] = all) -> [SlashCommand] {
+        let pool = commands.filter { onFirstLine || !$0.firstLineOnly }
         let scored: [(SlashCommand, Int, Int)] = pool.enumerated().compactMap { idx, cmd in
             let candidates = [cmd.name] + cmd.aliases + [cmd.title.replacingOccurrences(of: " ", with: "")]
             let best = candidates.compactMap { score(query, $0) }.max()

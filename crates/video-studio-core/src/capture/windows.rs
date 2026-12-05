@@ -482,7 +482,7 @@ fn grab(rect: Rect, out: &Utf8Path) -> Result<()> {
 impl Backend for WinBackend {
     fn permissions(&self) -> Permissions {
         let capture = windows::Graphics::Capture::GraphicsCaptureSession::IsSupported().unwrap_or(false);
-        Permissions { screen_recording: capture, accessibility: true, supported: true }
+        Permissions { screen_recording: capture, accessibility: true, automation: true, supported: true }
     }
 
     fn frontmost(&self) -> Result<String> {

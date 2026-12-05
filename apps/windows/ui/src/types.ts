@@ -190,3 +190,13 @@ export const STATUS_LABEL: Record<string, string> = {
   failed: 'Failed',
   cancelled: 'Cancelled',
 };
+
+// Auto mode (crates/video-studio-core/src/auto/mod.rs)
+export interface AutoChoice { outputs?: string[] | null; brand?: string | null; output_folder?: string | null; credit_cap?: number | null }
+/** Kept between `auto.*` calls; only `choice` is the shell's to change. */
+export interface AutoFlow { choice?: AutoChoice; [k: string]: unknown }
+export interface AutoCard { id: string; title: string; detail: string; action: string; target?: string; button: string }
+export interface AutoStart {
+  outputs: { id: string; name: string; selected: boolean }[]; brand: string; brands: BrandSummary[];
+  estimates: Estimates; output_folder: string; notes: string[];
+}

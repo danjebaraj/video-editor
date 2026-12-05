@@ -2,14 +2,14 @@
 id: BUG-frank-koala-TEA9
 type: bug
 title: Bundled video-studio helpers remain running after quitting the macOS app
-status: open
-fix: none
+status: fixed
+fix: fixed
 verified: no
 approved: yes
 approved-on: 2026-11-24
 priority: medium
 created: 2026-11-24
-updated: 2026-11-24
+updated: 2026-12-04
 attachments:
   - file: images/image-20261124-090651.png
     kind: image
@@ -50,10 +50,12 @@ The user observed two idle bundled helpers after exit, including one with parent
 
 ## Fix checklist
 
-- [ ] Identify the surviving helper subcommand and its owner from a controlled reproduction. Trace `applicationShouldTerminate` in `apps/macos/Sources/VideoStudio/App/AppDelegate.swift` and `ProjectDocument.close()` in `Model/ProjectDocument.swift`. The current path saves, requests run and assistant stops, then returns `.terminateNow`. Establish whether cleanup finished before GUI exit. Inspect `crates/video-studio-core/src/run/relay.rs` if the surviving process came from its host-launched helper.
-- [ ] Give the confirmed owner a bounded shutdown path. On confirmed quit, prevent new owned helpers from starting, request graceful cancellation, and terminate and reap remaining owned children after the grace period. Coordinate app termination with completion across open projects. Limit cleanup to process handles or groups the app created and owns.
-- [ ] Add a macOS regression fixture with a helper that exits on cancellation and one that spawns a child and ignores graceful stop. Verify both paths finish within a documented shutdown deadline, leave no recorded fixture PIDs alive, and preserve a separately launched control process.
+- [x] Identify the surviving helper subcommand and its owner from a controlled reproduction. Trace `applicationShouldTerminate` in `apps/macos/Sources/VideoStudio/App/AppDelegate.swift` and `ProjectDocument.close()` in `Model/ProjectDocument.swift`. The current path saves, requests run and assistant stops, then returns `.terminateNow`. Establish whether cleanup finished before GUI exit. Inspect `crates/video-studio-core/src/run/relay.rs` if the surviving process came from its host-launched helper.
+- [x] Give the confirmed owner a bounded shutdown path. On confirmed quit, prevent new owned helpers from starting, request graceful cancellation, and terminate and reap remaining owned children after the grace period. Coordinate app termination with completion across open projects. Limit cleanup to process handles or groups the app created and owns.
+- [x] Add a macOS regression fixture with a helper that exits on cancellation and one that spawns a child and ignores graceful stop. Verify both paths finish within a documented shutdown deadline, leave no recorded fixture PIDs alive, and preserve a separately launched control process.
 - [ ] Repeat idle Quit, active Stop and Quit, and Cancel in the packaged app. Verify pending edits persist on quit, partial run logs remain readable, cancellation leaves the active operation usable, and repeated quit/relaunch cycles do not accumulate helpers.
+  - [x] In the app bundle built from source (Debug, `apps/macos/build.sh selftest`).
+  - [ ] In the installed Release app in /Applications.
 
 ## Implementation log
 
@@ -63,4 +65,9 @@ The user observed two idle bundled helpers after exit, including one with parent
 - Not done: Controlled reproduction, root-cause confirmation, implementation and verification await approval.
 - Files: This bug README.md.
 
+### 2026-12-04
 
+- Implemented: Reproduced with a fixture run. The survivor is the agent (Claude Code or Codex) with the helper it was running, for example `video-studio eleven tts`, in the agent's process group: the helper's parent is the agent and the agent's parent becomes `launchd`. Quitting only raised the stop flags and then exited, which ended the threads that would have interrupted and killed the agent. Helpers the app started itself (key checks) and calls relayed for Codex weren't tracked at all. Quit now waits for `lifecycle::shutdown`: runs and assistant turns are stopped, get 8 seconds to finish and write their records, and whatever is left in the process groups the app created is killed (at most about 10 seconds in all). Nothing new can start meanwhile.
+- Verified: `crates/video-studio-cli/tests/quit.rs` (one agent that stops when asked, one that ignores it, each with a child, and a separate process that must survive); the in-app self test ends with Cancel and then a confirmed Quit during a run that ignores Stop, followed by `apps/macos/scripts/check-quit.sh`; three idle launch and quit cycles left nothing running.
+- Not done: The same checks in the installed Release app.
+- Files: `crates/video-studio-core/src/lifecycle.rs`, `platform.rs`, `run/relay.rs`, `run/orchestrator.rs`, `assistant.rs`, `claude/process.rs`; `apps/macos/Sources/VideoStudio/App/AppDelegate.swift`, `Core/Core.swift`, `App/SelfTest.swift`.

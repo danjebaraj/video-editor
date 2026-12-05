@@ -10,6 +10,8 @@ import { clipboardText, copyButton } from '../text-tools';
 import { ProjectDocument } from './document';
 import { RunController } from './runs';
 import { Assistant } from './assistant';
+import { AutoMode } from './auto';
+import { autoView, type AutoView } from './auto-view';
 import { SpecEditor } from './editor';
 import { Preview } from './preview';
 import { sidebar } from './sidebar';
@@ -31,6 +33,8 @@ export class ProjectWindow {
   doc = new ProjectDocument();
   runs = new RunController(this.doc);
   assistant = new Assistant(this.doc);
+  auto = new AutoMode(this);
+  private autoPane!: AutoView;
   editor!: SpecEditor;
   preview!: Preview;
   previewOn = new Signal(false);
@@ -57,6 +61,7 @@ export class ProjectWindow {
     this.assistant.showTab = this.showTab;
     this.build(root);
     await this.assistant.load().catch(() => {});
+    effect([this.doc.project], () => this.auto.sync());
     this.wire();
     if (info.selftest) (await import('../selftest')).attach(this);
   }
@@ -104,14 +109,14 @@ export class ProjectWindow {
     const inspector = this.inspector();
     const toolbar = this.toolbar();
     const status = this.statusBar();
-    const shell = h(
-      'div',
-      { class: 'project-shell' },
-      toolbar,
-      h('div', { class: 'panes' }, this.sidebarApi.el, splitter('--sidebar-w', 1), center, splitter('--inspector-w', -1), inspector),
-      status,
-    );
-    clear(root, shell);
+    this.autoPane = autoView(this, this.sidebarApi.thumb, splitter('--auto-media-w', 1, 240, 380));
+    const panes = h('div', { class: 'panes' }, this.sidebarApi.el, splitter('--sidebar-w', 1), center, splitter('--inspector-w', -1), inspector);
+    clear(root, h('div', { class: 'project-shell' }, toolbar, panes, this.autoPane.el, status));
+    effect([this.auto.on], () => {
+      const auto = this.auto.on.value;
+      panes.hidden = status.hidden = auto;
+      this.autoPane.el.hidden = !auto;
+    });
 
     effect([this.previewOn, this.assistant.review], () => {
       const reviewing = !!this.assistant.review.value;
@@ -146,7 +151,7 @@ export class ProjectWindow {
   private toolbar(): HTMLElement {
     const d = this.doc;
     const el = h('header', { class: 'toolbar', role: 'toolbar', 'aria-label': 'Project' });
-    effect([d.project, d.runConfig, brands, this.runs.live, this.runs.preparing, d.validating, this.previewOn, environment, settings, readiness], () => {
+    effect([d.project, d.runConfig, brands, this.runs.live, this.runs.preparing, d.validating, this.previewOn, environment, settings, readiness, this.auto.on], () => {
       const live = this.runs.live.value;
       const update: [string, string][] = d.brandUpdateAvailable && d.p.brand ? [['__update__', `Update “${d.p.brand.snapshot.name}” to Latest`]] : [];
       const brandSel = select([['', 'No brand'], ...brands.value.map((b) => [b.id, b.name] as [string, string]), ...update, ['__edit__', 'Edit Brand Presets…']], d.p.brand?.preset_id ?? '', (v) => {
@@ -177,8 +182,16 @@ export class ProjectWindow {
           : last
             ? h('button', { class: `status-chip ${last.status}`, onclick: () => ((this.runs.selectedRun.value = last.id), this.showTab('run')) }, `${STATUS_LABEL[last.status] ?? last.status}${last.cost_usd != null ? ` · ${usd(last.cost_usd)}` : ''}`)
             : h('span', { class: 'status-chip muted' }, 'No runs yet');
+      const auto = this.auto.on.value;
+      const mode = h('div', { class: 'segmented', role: 'group', 'aria-label': 'Mode' }, (['auto', 'expert'] as const).map((m) =>
+        h('button', { class: auto === (m === 'auto') ? 'selected' : '', 'aria-pressed': String(auto === (m === 'auto')), title: m === 'auto' ? 'Auto Mode (Ctrl+Alt+1)' : 'Expert Mode (Ctrl+Alt+2)', onclick: () => this.auto.setMode(m) }, m === 'auto' ? 'Auto' : 'Expert')));
+      if (auto) {
+        clear(el, mode, h('span', { class: 'grow' }), chip, live ? button(live.stopping ? 'Stopping…' : 'Stop', () => this.runs.stop(), { glyph: Icons.stop, title: 'Stop (Shift+F5)', disabled: live.stopping }) : null);
+        return;
+      }
       clear(
         el,
+        mode,
         brandSel,
         rcSel,
         h('span', { class: 'toolbar-sep' }),
@@ -444,6 +457,7 @@ export class ProjectWindow {
       const c = await confirm('The project couldn’t be saved', 'Close anyway and lose the unsaved changes?', ['Close Anyway', 'Cancel'], true);
       if (c !== 0) return;
     }
+    await this.auto.release();
     await request('shell.close_window');
   }
 
@@ -451,7 +465,18 @@ export class ProjectWindow {
 
   command(name: string) {
     const d = this.doc;
+    const auto = this.auto.on.value;
+    const editor = auto ? this.autoPane.editor : this.editor;
+    if (auto) {
+      // Auto mode reaches these through the conversation
+      if (name === 'run') return void (this.auto.check.value?.start && this.auto.start());
+      if (name === 'send_to_claude') return this.autoPane.send();
+      if (['validate', 'audio_review', 'gather_info', 'toggle_preview'].includes(name) || /^(sidebar|inspector)_/.test(name)) return;
+    }
     switch (name) {
+      case 'mode_auto': this.auto.setMode('auto'); break;
+      case 'mode_expert': this.auto.setMode('expert'); break;
+      case 'auto_media': if (auto) this.autoPane.toggleMedia(); break;
       case 'new_project': newProject(); break;
       case 'open_project':
         openFiles('Open project', Filters.project, true).then((fs) => fs.forEach((f) => request('shell.open_window', { kind: 'project', path: f })));
@@ -466,14 +491,14 @@ export class ProjectWindow {
       case 'settings': request('shell.open_window', { kind: 'settings' }); break;
       case 'close': this.close(false); break;
       case 'quit': request('shell.quit'); break;
-      case 'undo': this.editor.undo(); break;
-      case 'redo': this.editor.redo(); break;
+      case 'undo': editor.undo(); break;
+      case 'redo': editor.redo(); break;
       case 'cut': document.execCommand('cut'); break;
       case 'copy': document.execCommand('copy'); break;
-      case 'paste': clipboardText().then((t) => t != null && this.editor.view.dispatch(this.editor.view.state.replaceSelection(t))); break;
+      case 'paste': clipboardText().then((t) => t != null && editor.insert(t)); break;
       case 'select_all': document.execCommand('selectAll'); break;
       case 'find':
-      case 'replace': this.previewOn.value = false; this.editor.find(); break;
+      case 'replace': this.previewOn.value = false; editor.find(); break;
       case 'toggle_preview': this.previewOn.value = !this.previewOn.value; break;
       case 'sidebar_outline': this.sidebarApi.tab.value = 'outline'; break;
       case 'sidebar_media': this.sidebarApi.tab.value = 'media'; break;
@@ -527,8 +552,11 @@ export class ProjectWindow {
       [e.ctrlKey && !e.altKey && !e.shiftKey && k === '3', 'sidebar_runs'],
       // e.code names the physical key; e.key covers input without a scan code (some remote and
       // assistive tools send only virtual keys).
-      [ctrlAlt && (e.code === 'Digit1' || e.key === '1'), 'inspector_claude'],
-      [ctrlAlt && (e.code === 'Digit2' || e.key === '2'), 'inspector_project'],
+      [ctrlAlt && (e.code === 'Digit1' || e.key === '1'), 'mode_auto'],
+      [ctrlAlt && (e.code === 'Digit2' || e.key === '2'), 'mode_expert'],
+      [ctrlAlt && (e.code === 'KeyM' || k === 'm'), 'auto_media'],
+      [ctrlAlt && (e.code === 'Digit6' || e.key === '6'), 'inspector_claude'],
+      [ctrlAlt && (e.code === 'Digit7' || e.key === '7'), 'inspector_project'],
       [ctrlAlt && (e.code === 'Digit3' || e.key === '3'), 'inspector_outputs'],
       [ctrlAlt && (e.code === 'Digit4' || e.key === '4'), 'inspector_validation'],
       [ctrlAlt && (e.code === 'Digit5' || e.key === '5'), 'inspector_run'],
@@ -536,6 +564,7 @@ export class ProjectWindow {
     // Ctrl+Enter in the composer sends there; elsewhere it is "Send to Assistant".
     if (e.ctrlKey && e.key === 'Enter' && !(e.target as HTMLElement)?.classList?.contains('composer')) {
       e.preventDefault();
+      e.stopPropagation();
       this.command('send_to_claude');
       return;
     }
@@ -551,15 +580,15 @@ export class ProjectWindow {
 }
 
 /** A draggable divider between panes; widths persist for the session. */
-function splitter(cssVar: string, dir: 1 | -1): HTMLElement {
-  const el = h('div', { class: 'splitter', role: 'separator', 'aria-orientation': 'vertical', tabindex: '0', 'aria-label': cssVar.includes('sidebar') ? 'Resize the sidebar' : 'Resize the inspector' });
+function splitter(cssVar: string, dir: 1 | -1, min = 200, max = 640): HTMLElement {
+  const el = h('div', { class: 'splitter', role: 'separator', 'aria-orientation': 'vertical', tabindex: '0', 'aria-label': cssVar.includes('media') ? 'Resize the Media panel' : cssVar.includes('sidebar') ? 'Resize the sidebar' : 'Resize the inspector' });
   const root = document.documentElement;
   const get = () => parseInt(getComputedStyle(root).getPropertyValue(cssVar)) || 300;
   el.addEventListener('pointerdown', (e) => {
     const start = e.clientX;
     const w0 = get();
     el.setPointerCapture(e.pointerId);
-    const move = (m: PointerEvent) => root.style.setProperty(cssVar, `${Math.max(200, Math.min(640, w0 + dir * (m.clientX - start)))}px`);
+    const move = (m: PointerEvent) => root.style.setProperty(cssVar, `${Math.max(min, Math.min(max, w0 + dir * (m.clientX - start)))}px`);
     const up = () => {
       el.removeEventListener('pointermove', move);
       el.removeEventListener('pointerup', up);
@@ -569,7 +598,7 @@ function splitter(cssVar: string, dir: 1 | -1): HTMLElement {
   });
   el.addEventListener('keydown', (e) => {
     if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
-      root.style.setProperty(cssVar, `${Math.max(200, Math.min(640, get() + dir * (e.key === 'ArrowRight' ? 16 : -16)))}px`);
+      root.style.setProperty(cssVar, `${Math.max(min, Math.min(max, get() + dir * (e.key === 'ArrowRight' ? 16 : -16)))}px`);
       e.preventDefault();
     }
   });

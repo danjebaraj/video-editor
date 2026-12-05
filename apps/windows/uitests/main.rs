@@ -538,13 +538,13 @@ mod ui {
         );
         t.shot(&w, "03-preview.png");
         chord(&[VK_CONTROL], VK_OEM_2);
-        chord(&[VK_CONTROL, VK_MENU], VK_2);
+        chord(&[VK_CONTROL, VK_MENU], VK_7);
         // each tab is recognized by what only it shows
         let project_tab = t.find(&w, "Audience", None, 5).is_some();
         if !project_tab {
             t.shot(&w, "03b-ctrl-alt-2.png");
         }
-        t.check(project_tab, "Ctrl+Alt+2 opens the Project tab");
+        t.check(project_tab, "Ctrl+Alt+7 opens the Project tab");
         chord(&[VK_CONTROL, VK_SHIFT], VK_B);
         t.check(t.find(&w, "Validation issues", None, 30).is_some(), "Ctrl+Shift+B validates and shows the report");
         t.shot(&w, "04-validation.png");

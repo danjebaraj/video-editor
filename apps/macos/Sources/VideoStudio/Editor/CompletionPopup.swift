@@ -61,7 +61,7 @@ final class CompletionPopup: NSObject, NSTableViewDataSource, NSTableViewDelegat
         switch kind {
         case .slash:
             let firstLine = editor.scan.line(at: anchor) == 0
-            items = SlashCommandCatalog.filter(q, onFirstLine: firstLine).map {
+            items = SlashCommandCatalog.filter(q, onFirstLine: firstLine, in: editor.isSpec ? SlashCommandCatalog.all : SlashCommandCatalog.prompt).map {
                 Item(title: $0.title, subtitle: "/" + ([$0.name] + $0.aliases.prefix(2)).joined(separator: " /"), symbol: $0.symbol, payload: $0.id)
             }
         case .language:
@@ -182,7 +182,7 @@ final class CompletionPopup: NSObject, NSTableViewDataSource, NSTableViewDelegat
             let typed = query ?? ""
             let range = NSRange(location: anchor, length: max(0, caret - anchor))
             editor.apply(TextEdit(range: range, replacement: "", selection: NSRange(location: anchor, length: 0)))
-            if let cmd = SlashCommandCatalog.all.first(where: { $0.id == item.payload }) {
+            if let cmd = (editor.isSpec ? SlashCommandCatalog.all : SlashCommandCatalog.prompt).first(where: { $0.id == item.payload }) {
                 editor.runSlashCommand(cmd, typed: typed)
             }
         case .language:

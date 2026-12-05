@@ -9,7 +9,7 @@ import { prompt, confirm, openFolders } from '../../dialogs';
 import { questionCard } from '../../widgets';
 import { copyButton, copyable, inline, markdownText } from '../../text-tools';
 import type { ProjectWindow } from '../window';
-import type { ChatMessage } from '../assistant';
+import type { Assistant, ChatMessage } from '../assistant';
 
 const STARTERS: [string, string][] = [
   ['Tighten the script to the target length', 'Tighten the voice-over and scenes so the video fits the target length. Keep the key message and the call to action.'],
@@ -127,37 +127,38 @@ export function claudeTab(w: ProjectWindow): HTMLElement {
       );
       return;
     }
-    clear(transcript, msgs.map((m) => message(m)));
+    clear(transcript, msgs.map((m) => messageView(a, m)));
     transcript.scrollTop = transcript.scrollHeight;
   }
 
-  function message(m: ChatMessage): HTMLElement {
-    switch (m.role) {
-      case 'user':
-        return h('div', { class: 'msg user' }, h('div', { class: 'row top' }, copyButton('Copy your message', () => m.text), h('div', { class: 'bubble' }, m.text)), m.attachment ? h('div', { class: 'muted small' }, m.attachment) : null);
-      case 'assistant':
-        return h('div', { class: 'msg assistant', 'aria-label': `Assistant: ${m.text}` }, markdownText(m.text));
-      case 'tool': {
-        const detail = m.detail;
-        const det = h(
-          'details',
-          { class: `msg tool${m.failed ? ' failed' : ''}`, title: m.failed ? 'This step didn’t work. The Assistant sees the same message and usually tries again.' : '' },
-          h('summary', { class: 'md-inline' }, icon(m.failed ? Icons.warning : Icons.wrench), ' ', ...inline(m.text)),
-          detail ? copyable(h('pre', null, detail), 'Copy the details', () => detail) : null,
-        );
-        return det;
-      }
-      case 'question':
-        if (m.question?.state === 'pending') return questionCard(m.question.questions, (ans) => a.answer(m, ans), () => a.skip(m));
-        return h('div', { class: 'msg note' }, m.question?.state === 'answered' ? `Answered: ${m.question.answer}` : 'Not answered');
-      case 'error':
-        return h('div', { class: 'msg error', role: 'alert' }, copyable(h('span', null, m.text), 'Copy the error', () => m.text));
-      case 'usage':
-        return h('div', { class: 'msg usage muted small' }, m.text);
-      default:
-        return h('div', { class: 'msg note muted small' }, m.text);
-    }
-  }
-
   return root;
+}
+
+/** One entry of a conversation; the Auto conversation shows them the same way. */
+export function messageView(a: Assistant, m: ChatMessage): HTMLElement {
+  switch (m.role) {
+    case 'user':
+      return h('div', { class: 'msg user' }, h('div', { class: 'row top' }, copyButton('Copy your message', () => m.text), h('div', { class: 'bubble' }, m.text)), m.attachment ? h('div', { class: 'muted small' }, m.attachment) : null);
+    case 'assistant':
+      return h('div', { class: 'msg assistant', 'aria-label': `Assistant: ${m.text}` }, markdownText(m.text));
+    case 'tool': {
+      const detail = m.detail;
+      const det = h(
+        'details',
+        { class: `msg tool${m.failed ? ' failed' : ''}`, title: m.failed ? 'This step didn’t work. The Assistant sees the same message and usually tries again.' : '' },
+        h('summary', { class: 'md-inline' }, icon(m.failed ? Icons.warning : Icons.wrench), ' ', ...inline(m.text)),
+        detail ? copyable(h('pre', null, detail), 'Copy the details', () => detail) : null,
+      );
+      return det;
+    }
+    case 'question':
+      if (m.question?.state === 'pending') return questionCard(m.question.questions, (ans) => a.answer(m, ans), () => a.skip(m));
+      return h('div', { class: 'msg note' }, m.question?.state === 'answered' ? `Answered: ${m.question.answer}` : 'Not answered');
+    case 'error':
+      return h('div', { class: 'msg error', role: 'alert' }, copyable(h('span', null, m.text), 'Copy the error', () => m.text));
+    case 'usage':
+      return h('div', { class: 'msg usage muted small' }, m.text);
+    default:
+      return h('div', { class: 'msg note muted small' }, m.text);
+  }
 }

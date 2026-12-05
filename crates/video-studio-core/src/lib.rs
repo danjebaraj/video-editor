@@ -9,6 +9,7 @@
 
 pub mod agent;
 pub mod assistant;
+pub mod auto;
 pub mod brand;
 pub mod capture;
 pub mod claude;
@@ -17,6 +18,7 @@ pub mod eleven;
 pub mod error;
 pub mod finish;
 pub mod ids;
+pub mod lifecycle;
 pub mod logs;
 pub mod media;
 pub mod models;
@@ -33,6 +35,11 @@ pub mod validation;
 pub mod viewable;
 
 pub use error::{Error, Result};
+
+/// Whether a run of the project may record an app and its spec asks for it.
+pub(crate) fn capture_wanted(p: &project::Project) -> bool {
+    p.capture_allowed() && spec::scenes(&p.spec).iter().any(|s| s.records_app)
+}
 
 /// Version of the core crate, recorded in every run log.
 pub const CORE_VERSION: &str = env!("CARGO_PKG_VERSION");

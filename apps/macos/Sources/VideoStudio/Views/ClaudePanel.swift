@@ -492,6 +492,10 @@ struct MessageView: View {
                         .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 5))
                 }
             }
+        case .specUpdated, .fixRound:
+            AutoChangeRow(message: message, auto: chat.document.auto, chat: chat)
+        case .run:
+            AutoRunMessage(document: chat.document, runs: chat.document.runs, message: message)
         case .note, .usage:
             Text(message.text).font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: message.role == .usage ? .trailing : .leading)
         case .error:

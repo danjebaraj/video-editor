@@ -42,14 +42,18 @@ const EDIT: &[Item] = &[
 ];
 
 const VIEW: &[Item] = &[
+    ("mode_auto", "Au&to Mode\tCtrl+Alt+1"),
+    ("mode_expert", "&Expert Mode\tCtrl+Alt+2"),
+    ("auto_media", "Auto Mode Me&dia Panel\tCtrl+Alt+M"),
+    ("", ""),
     ("toggle_preview", "Toggle &Source / Preview\tCtrl+/"),
     ("", ""),
     ("sidebar_outline", "&Outline\tCtrl+1"),
     ("sidebar_media", "&Media\tCtrl+2"),
     ("sidebar_runs", "&Runs\tCtrl+3"),
     ("", ""),
-    ("inspector_claude", "&Assistant\tCtrl+Alt+1"),
-    ("inspector_project", "&Project\tCtrl+Alt+2"),
+    ("inspector_claude", "&Assistant\tCtrl+Alt+6"),
+    ("inspector_project", "&Project\tCtrl+Alt+7"),
     ("inspector_outputs", "O&utputs\tCtrl+Alt+3"),
     ("inspector_validation", "&Validation\tCtrl+Alt+4"),
     ("inspector_run", "R&un\tCtrl+Alt+5"),

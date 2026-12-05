@@ -30,6 +30,7 @@ use camino::{Utf8Path, Utf8PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::paths;
+use crate::platform::ProcessGroup;
 
 /// The relay folder inside a run's logs folder.
 pub const DIR: &str = "relay";
@@ -110,7 +111,9 @@ fn exchange(dir: &Utf8Path, args: &[String], max_wait: Duration) -> Result<Relay
 /// Host side: serves a run's relay folder until stopped.
 pub struct HostRelay {
     stop: Arc<AtomicBool>,
-    dir: Utf8PathBuf,
+    setup: HostSetup,
+    /// A screen recording was started for the agent.
+    recorded: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -133,14 +136,15 @@ impl HostRelay {
         let _ = std::fs::remove_file(setup.dir.join(CLOSED));
         let stop = Arc::new(AtomicBool::new(false));
         let flag = stop.clone();
-        let dir = setup.dir.clone();
+        let recorded = Arc::new(AtomicBool::new(false));
+        let (serve_setup, serve_recorded) = (setup.clone(), recorded.clone());
         let thread = std::thread::spawn(move || {
             while !flag.load(Ordering::SeqCst) {
-                serve_once(&setup);
+                serve_once(&serve_setup, &serve_recorded);
                 std::thread::sleep(POLL);
             }
         });
-        HostRelay { stop, dir, thread: Some(thread) }
+        HostRelay { stop, setup, recorded, thread: Some(thread) }
     }
 
     /// Stops taking calls. A call already taken still gets its answer.
@@ -149,11 +153,16 @@ impl HostRelay {
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }
-        let _ = std::fs::write(self.dir.join(CLOSED), b"");
+        let _ = std::fs::write(self.setup.dir.join(CLOSED), b"");
+        // The recorder outlives the call that started it; it must not outlive the run.
+        if self.recorded.load(Ordering::SeqCst) {
+            let args = ["capture", "record", "cancel"].map(str::to_string).to_vec();
+            run(&self.setup, &RelayRequest { args, cwd: String::new() });
+        }
     }
 }
 
-fn serve_once(setup: &HostSetup) {
+fn serve_once(setup: &HostSetup, recorded: &Arc<AtomicBool>) {
     let Ok(rd) = std::fs::read_dir(&setup.dir) else { return };
     for entry in rd.flatten() {
         let name = entry.file_name().to_string_lossy().to_string();
@@ -166,10 +175,17 @@ fn serve_once(setup: &HostSetup) {
             continue;
         }
         let setup = setup.clone();
+        let recorded = recorded.clone();
         let id = id.to_string();
         std::thread::spawn(move || {
             let response = match paths::read_json::<RelayRequest>(&taken) {
-                Ok(req) => run(&setup, &req),
+                Ok(_) if crate::lifecycle::closing() => refuse("Syncfusion Video Studio is quitting.".into()),
+                Ok(req) => {
+                    if req.args.iter().take(3).map(String::as_str).eq(["capture", "record", "start"]) {
+                        recorded.store(true, Ordering::SeqCst);
+                    }
+                    run(&setup, &req)
+                }
                 Err(e) => refuse(format!("The ElevenLabs call couldn't be read ({e}).")),
             };
             let _ = paths::write_json_atomic(&setup.dir.join(format!("{id}.response.json")), &response);
@@ -215,13 +231,21 @@ pub fn run(setup: &HostSetup, req: &RelayRequest) -> RelayResponse {
         .env_remove("CODEX_SANDBOX")
         .env_remove("CODEX_SANDBOX_NETWORK_DISABLED")
         .env_remove(BROWSER_DELEGATE_ENV)
-        .stdin(Stdio::null());
-    // a browser job waits for Chrome to exit by SIGCHLD: it must not inherit a blocked one
-    crate::platform::reset_child_signals(&mut cmd);
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     if !setup.web_access {
         cmd.env(BROWSER_OFFLINE_ENV, "1");
     }
-    match cmd.output() {
+    // A tree of its own, so quitting the app ends a call still in flight (BUG-frank-koala-TEA9).
+    // Its signals are reset too: a browser job waits for Chrome to exit by SIGCHLD.
+    let output = ProcessGroup::spawn(&mut cmd).and_then(|child| {
+        let pid = child.id();
+        let out = child.wait_with_output();
+        ProcessGroup::release(pid);
+        out
+    });
+    match output {
         Ok(o) => RelayResponse {
             code: o.status.code().unwrap_or(1),
             stdout: String::from_utf8_lossy(&o.stdout).into_owned(),

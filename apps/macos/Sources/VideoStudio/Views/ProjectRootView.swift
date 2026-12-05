@@ -18,16 +18,25 @@ struct ProjectRootView: View {
     }
 
     var body: some View {
-        HSplitView {
-            SidebarView(document: document)
-                .frame(minWidth: 210, idealWidth: 250, maxWidth: 380)
-            CenterView(document: document, findBar: findBar)
-                .frame(minWidth: 380)
-                .layoutPriority(1)
-            InspectorView(document: document, chatFocus: chatFocus)
-                .frame(minWidth: 320, idealWidth: 380, maxWidth: 560)
+        Group {
+            if document.project.isAuto {
+                AutoView(document: document)
+            } else {
+                HSplitView {
+                    SidebarView(document: document)
+                        .frame(minWidth: 210, idealWidth: 250, maxWidth: 380)
+                    CenterView(document: document, findBar: findBar)
+                        .frame(minWidth: 380)
+                        .layoutPriority(1)
+                    InspectorView(document: document, chatFocus: chatFocus)
+                        .frame(minWidth: 320, idealWidth: 380, maxWidth: 560)
+                }
+            }
         }
-        .toolbar { toolbar }
+        .toolbar {
+            modeToolbar
+            if document.project.isAuto { autoToolbar } else { toolbar }
+        }
         .sheet(isPresented: $document.showRelinkSheet) { RelinkSheet(document: document) }
         .sheet(item: planBinding) { plan in RunConfirmSheet(document: document, plan: plan.value) }
         .sheet(isPresented: findingsBinding) { DryRunFindingsSheet(document: document) }
@@ -52,6 +61,30 @@ struct ProjectRootView: View {
         case 0: return b.snapshot.name
         case 1: return "\(b.snapshot.name) · \(labels[0])"
         default: return "\(b.snapshot.name) · \(labels[0]) +\(labels.count - 1)"
+        }
+    }
+
+    @ToolbarContentBuilder
+    private var modeToolbar: some ToolbarContent {
+        ToolbarItem(placement: .navigation) {
+            Picker("Mode", selection: Binding(get: { document.project.mode }, set: { document.setMode($0) })) {
+                Text("Auto").tag("auto")
+                Text("Expert").tag("expert")
+            }
+            .pickerStyle(.segmented)
+            .help("Auto: describe the video and answer questions (⌥⌘1). Expert: edit the spec yourself (⌥⌘2).")
+        }
+    }
+
+    @ToolbarContentBuilder
+    private var autoToolbar: some ToolbarContent {
+        ToolbarItemGroup(placement: .primaryAction) {
+            RunStatusChip(document: document, runs: runs)
+            if runs.isRunning {
+                Button { runs.stop() } label: { Label("Stop", systemImage: "stop.fill") }
+                    .help("Stop the run (⌘.)")
+                    .disabled(runs.isStopping)
+            }
         }
     }
 

@@ -1,4 +1,5 @@
 import AppKit
+import MarkdownCore
 import WebKit
 
 #if DEBUG
@@ -149,9 +150,223 @@ enum SelfTest {
         try? "{\"elevenlabs-api-key\": \"selftest-key\"}".write(to: scratch.appendingPathComponent("secrets.json"), atomically: true, encoding: .utf8)
         Task {
             await body()
+            await autoMode()
+            if failures == 0 { await quitCancelled() }
             note(failures == 0 ? "SELF TEST PASSED (\(checks) checks)" : "SELF TEST FAILED: \(failures) of \(checks) checks")
-            exit(Int32(min(failures, 100)))
+            // A real Quit, confirmed: scripts/check-quit.sh then looks for anything left running.
+            if failures == 0 { quit(answer: .alertFirstButtonReturn) } else { exit(Int32(min(failures, 100))) }
         }
+    }
+
+    /// Chooses Quit and answers "A run is in progress".
+    private static func quit(answer: NSApplication.ModalResponse) {
+        let timer = Timer(timeInterval: 0.5, repeats: true) { t in
+            MainActor.assumeIsolated {
+                guard NSApp.modalWindow != nil else { return }
+                t.invalidate()
+                NSApp.stopModal(withCode: answer)
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        RunLoop.main.add(timer, forMode: .modalPanel)
+        NSApp.terminate(nil)
+        timer.invalidate()
+    }
+
+    /// BUG-frank-koala-TEA9: a run that ignores Stop, with a child of its own, and a Quit that is
+    /// cancelled. The run must go on; its processes are left in `quit-trace.ndjson`.
+    private static func quitCancelled() async {
+        note("Quit")
+        guard let doc = AppDelegate.shared.activeDocument else { check("a project is open", false); return }
+        let trace = scratch.appendingPathComponent("quit-trace.ndjson")
+        let script = writeScript("quit.json", [["spawn": "exec sleep 600"], ["say": "Still working."], ["hang": true]])
+        doc.runs.testOptions = ["extra_env": ["FAKE_CLAUDE_SCRIPT": script, "FAKE_CLAUDE_TRACE": trace.path, "FAKE_CLAUDE_IGNORE_INTERRUPT": "1"]]
+        doc.runs.requestRun()
+        await wait("confirmation sheet", timeout: 30) { doc.runs.plan != nil }
+        if let plan = doc.runs.plan { doc.runs.confirm(plan) }
+        await wait("the run to start", timeout: 30) { doc.runs.transcript.contains { $0.text == "Still working." } }
+        quit(answer: .alertSecondButtonReturn)
+        await sleep(1)
+        check("cancelling Quit leaves the run going", doc.runs.isRunning && !doc.runs.isStopping)
+        doc.update { $0.intent.audience = "saved on quit" }
+    }
+
+    /// FEAT-sweet-meadow-T9FK: a conversation from prompt to finished video, with the fake Claude
+    /// and the real cutline.
+    private static func autoMode() async {
+        note("Auto mode")
+        let fm = FileManager.default, delegate = AppDelegate.shared!
+        guard let clip = fm.enumerator(at: scratch, includingPropertiesForKeys: nil)?.compactMap({ $0 as? URL }).first(where: { $0.lastPathComponent == "a.mp4" }) else { check("there is footage", false); return }
+        let url = scratch.appendingPathComponent("proj/Auto teaser.cutproj")
+        delegate.createProject(name: "Auto teaser", intent: "marketing", intentOther: nil, template: nil, templateFile: nil, at: url)
+        guard let wc = delegate.controllers.first(where: { $0.doc.fileURL.lastPathComponent == url.lastPathComponent }) else { check("an Auto project opens", false); return }
+        let doc = wc.doc, auto = doc.auto, chat = doc.assistant
+        check("a new project opens in Auto mode with no spec yet", doc.project.isAuto && doc.project.spec.isEmpty)
+        doc.addMedia([clip])
+        doc.update { $0.media[0].notes = "The product on a desk" }
+        doc.update { $0.run_configs[0].output_folder = scratch.appendingPathComponent("auto-out").path }
+        await sleep(1)
+        await snapshot(wc.window, "auto-empty")
+
+        // The instruction box: slash menu, its fields, and a pasted picture
+        auto.setText("/")
+        auto.editor.completion.showSlash(in: auto.editor, anchor: 0)
+        auto.editor.textView.setSelectedRange(NSRange(location: 1, length: 0))
+        auto.editor.completion.showSlash(in: auto.editor, anchor: 0)
+        let offered = auto.editor.completion.items.map(\.payload)
+        check("/ offers the prompt's fields and formatting", offered.prefix(5) == ["media", "length", "audience", "tone", "cta"] && offered.contains("table") && !offered.contains("scene"), "\(offered)")
+        auto.editor.completion.close()
+        auto.setText("")
+        if let cmd = SlashCommandCatalog.prompt.first(where: { $0.id == "length" }) { auto.editor.runSlashCommand(cmd, typed: "length") }
+        check("/length inserts its field", auto.editor.text == "**Length:** ", auto.editor.text)
+        auto.setText("")
+        let pixels = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 40, pixelsHigh: 30, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+        let pasteboard = NSPasteboard(name: .init("vs-selftest-auto"))
+        pasteboard.clearContents()
+        pasteboard.setData(pixels.representation(using: .png, properties: [:]), forType: .png)
+        _ = auto.editor.handlePaste(pasteboard)
+        await wait("the pasted image", timeout: 10) { doc.project.media.count == 2 && auto.editor.text.contains("media:") }
+        check("a pasted image goes to the sidecar and the Media panel", doc.project.media.last?.pasted == true && auto.editor.text.contains("media:\(doc.project.media.last?.id ?? "?")"), auto.editor.text)
+        auto.setText("")
+
+        func file(_ spec: String, mediaOnly: Bool = false) -> [String: Any] {
+            ["tool": "Write", "input": ["file_path": "spec.md", "content": spec + "\n<!-- video-studio\n{\"intent\": {\"kind\": \"marketing\", \"target_length_s\": 8, \"audience\": \"Developers\"}, \"outputs\": [\"youtube_shorts\"], \"media_only\": \(mediaOnly)}\n-->\n"]]
+        }
+        func ask(_ names: [String]) -> [String: Any] {
+            ["tool": "AskUserQuestion", "input": ["questions": names.map { ["question": $0, "multiSelect": false, "options": [["label": "First"], ["label": "Second"]]] as [String: Any] }]]
+        }
+        func spec(_ words: Int, record: Bool) -> String {
+            "# Auto teaser\n\n## Scene 1: Hook\n- **Duration:** 8 s\n- **Media:** ![clip](media:m-a)\n" + (record ? "- **Record:** Safari\n" : "") + "\n```vo\n" + Array(repeating: "fast", count: words).joined(separator: " ") + "\n```\n\n## Call to action\nTry it.\n"
+        }
+        let trace = scratch.appendingPathComponent("auto-trace.ndjson").path
+        func script(_ name: String, _ steps: [[String: Any]]) -> [String: String] { ["FAKE_CLAUDE_SCRIPT": writeScript(name, steps), "FAKE_CLAUDE_TRACE": trace] }
+
+        // Clarify, write, fix by itself, and name what only the user can do
+        auto.testPermissions = ["screen_recording": false, "accessibility": false, "automation": false, "supported": true]
+        chat.extraEnv = script("auto-1.json", [["say": "**Understanding:** a short teaser."], ask(["Audience?", "Length?", "Mood?"]), ask(["Ending?", "Call to action?"]), file(spec(60, record: true))])
+        auto.setText("A teaser for our app")
+        auto.send()
+        func pending() -> ChatMessage? { auto.session?.messages.last { $0.questionState == .pending } }
+        await wait("the first questions", timeout: 30) { pending() != nil }
+        // the fix turn starts by itself after this one, with the script that is set then
+        chat.extraEnv = script("auto-2.json", [file(spec(12, record: true))])
+        await snapshot(wc.window, "auto-questions")
+        if let q = pending() { chat.answer(messageID: q.id, answers: ["Audience?": "First", "Length?": "First", "Mood?": "Second"]) }
+        await wait("the second questions", timeout: 30) { pending()?.questions?.count == 2 }
+        if let q = pending() { chat.answer(messageID: q.id, answers: ["Ending?": "First", "Call to action?": "First"]) }
+        await wait("the fix round", timeout: 60) { auto.session?.messages.contains { $0.role == .fixRound } == true && !chat.isRunning && !auto.isChecking }
+        check("the prompt and all five answers are kept", doc.project.prompt == "A teaser for our app" && doc.project.auto.answers?.count == 5, "\(doc.project.auto)")
+        check("the Assistant writes the spec and the intent; its settings stay out of the spec", doc.project.spec.hasPrefix("# Auto teaser") && !doc.project.spec.contains("<!--") && doc.project.intent.audience == "Developers", doc.project.spec)
+        check("a fixable warning is fixed without asking", doc.project.spec == doc.editor.text && !doc.project.spec.contains(Array(repeating: "fast", count: 13).joined(separator: " ")) && doc.review.pending == nil)
+        check("each missing recording permission is a Critical card, and Start isn't offered", auto.cards.map(\.target) == ["screen_recording", "accessibility", "automation"] && auto.start == nil, "\(auto.cards.map(\.id)) \(auto.start != nil)")
+        await snapshot(wc.window, "auto-critical")
+
+        // Granting a permission outside the app is noticed when the app becomes active
+        auto.testPermissions = ["screen_recording": true, "accessibility": true, "automation": false, "supported": true]
+        NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: NSApp)
+        await wait("the re-check", timeout: 20) { auto.cards.count == 1 }
+        check("a granted permission resolves its card by itself", auto.cards.first?.target == "automation" && auto.resolved.count == 2 && auto.start == nil, "\(auto.cards.map(\.id)) \(auto.resolved.map(\.id))")
+
+        // "Just use my media" waives them
+        chat.extraEnv = script("auto-3.json", [file(spec(12, record: false), mediaOnly: true)])
+        auto.setText("Just use my media")
+        auto.send()
+        await wait("the Start card", timeout: 60) { auto.start != nil }
+        check("using only the media provided removes the permission cards", auto.cards.isEmpty && !auto.resolved.contains { $0.target == "automation" } && doc.project.auto.media_only == true, "\(auto.cards.map(\.id)) \(auto.resolved.map(\.id))")
+        check("the Start card has the outputs that fit selected", auto.start?.outputs.filter(\.selected).count == 1, "\(String(describing: auto.start?.outputs.filter(\.selected)))")
+        await snapshot(wc.window, "auto-start")
+
+        let traced = (try? String(contentsOfFile: trace, encoding: .utf8)) ?? ""
+        check("media descriptions reach the Assistant", traced.contains("The product on a desk"))
+        if let other = auto.start?.outputs.first(where: { !$0.selected }) {
+            auto.setOutput(other.id, on: true)
+            await wait("validation of the new choice", timeout: 20) { !auto.isChecking && auto.start?.outputs.filter(\.selected).count == 2 }
+            check("changing the outputs validates again", auto.start?.outputs.filter(\.selected).count == 2)
+            if let chosen = auto.start?.outputs.first(where: { $0.name == other.name }) { auto.setOutput(chosen.id, on: false) }
+            await wait("the first choice again", timeout: 20) { !auto.isChecking && auto.start?.outputs.filter(\.selected).count == 1 }
+        }
+        // No key, then a key: the Start card comes back without a message
+        _ = await Task.detached { Helper.deleteKey() }.value
+        AppState.shared.refreshKeyStatus()
+        await wait("no key") { !AppState.shared.keyStatus.present }
+        auto.check()
+        await wait("the key's card", timeout: 20) { !auto.cards.isEmpty }
+        check("a missing ElevenLabs key is a Critical card", auto.cards.map(\.button) == ["Open Settings › ElevenLabs"] && auto.start == nil, "\(auto.cards.map(\.button))")
+        _ = await Task.detached { Helper.setKey("selftest-key") }.value
+        AppState.shared.refreshKeyStatus()
+        await wait("the Start card after the key", timeout: 20) { auto.start != nil }
+        check("entering the key resolves it and Start is offered again", auto.cards.isEmpty && auto.resolved.contains { $0.id == "eleven_key_missing" } && auto.start != nil)
+
+        // A run that decides by itself
+        let project5 = """
+        { version: 1, name: "auto", target: "shorts", assets: { a: {path: "\(doc.mediaURL("m-a")?.path ?? "")"} },
+          main: [ { id: "hook", clip: "a", in: 1.0, out: 3.0 } ],
+          exports: [ {name: "youtube-shorts", target: "shorts", out: "outputs/youtube-shorts/youtube-shorts.mp4"} ] }
+        """
+        let runEnv = script("auto-run.json", [
+            ask(["Which music?"]),
+            ["tool": "Write", "input": ["file_path": "project.json5", "content": project5]],
+            ["tool": "Bash", "input": ["command": "cutline validate --json project.json5"]],
+            ["tool": "AskUserQuestion", "input": ["questions": [["question": "Critical: the key was refused. Fixed?", "header": "Critical", "multiSelect": false, "options": [["label": "Done"], ["label": "Stop"]]]]]],
+            ["tool": "Bash", "input": ["command": "cutline render project.json5 --draft"]],
+            ["tool": "Write", "input": ["file_path": "summary.md", "content": "## What I made\nOne short teaser.\n\n## Assumptions\nNone.\n"]],
+            ["result": ["text": "Done.", "cost": 0.2]],
+        ])
+        doc.runs.testOptions = ["extra_env": runEnv]
+        auto.launch()
+        await wait("the run's Critical question", timeout: 60) { doc.runs.question != nil }
+        check("only a Critical question reaches the user; the other is answered by itself", doc.runs.plan == nil && doc.runs.question?.questions.first?.header == "Critical" && doc.runs.transcript.contains { $0.text.contains("Which music?") && $0.text.contains("decide itself") })
+        await snapshot(wc.window, "auto-run")
+        doc.runs.answer(["Critical: the key was refused. Fixed?": "Done"])
+        await wait("the run to finish", timeout: 240) { !doc.runs.isRunning }
+        await sleep(2)
+        let first = doc.runs.lastOutcome
+        check("the run succeeds with the Auto run config", first?.status.hasPrefix("succeeded") == true && doc.project.runs.last?.run_config == "rc_auto" && first?.outputs.first?.exists == true, "\(String(describing: first?.status)) \(first?.message ?? "")")
+        check("the conversation has the run's result", auto.session?.messages.last?.role == .run && auto.session?.messages.last?.refID == first?.run_id)
+        await snapshot(wc.window, "auto-result")
+
+        // A revision, then Expert and back
+        chat.extraEnv = script("auto-4.json", [file(spec(8, record: false), mediaOnly: true)])
+        auto.setText("Make it shorter")
+        auto.send()
+        await wait("the Start card again", timeout: 60) { auto.start != nil }
+        doc.runs.testOptions = ["extra_env": script("auto-fail.json", [["say": "Trying."], ["sleep_ms": 2500], ["crash": 7]])]
+        auto.launch()
+        await wait("the revision to run", timeout: 60) { doc.runs.transcript.contains { $0.text == "Trying." } }
+        auto.setText("Use blue")
+        auto.send()
+        check("an instruction during a run waits for its end", auto.queued == ["Use blue"] && !chat.isRunning)
+        await wait("the revision", timeout: 60) { doc.project.runs.count == 2 && !doc.runs.isRunning }
+        await sleep(1)
+        check("the next run revises the successful one in a new folder", doc.project.runs.last?.previous_run == first?.run_id && doc.project.runs.last?.folder != first?.folder, "\(String(describing: doc.project.runs.last))")
+        check("a failed run says why", auto.session?.messages.last { $0.role == .run }?.text.isEmpty == false && doc.project.runs.last?.status == "failed")
+        await wait("the queued instruction", timeout: 60) { auto.start != nil && !chat.isRunning }
+        check("the queued instruction is sent when the run ends", auto.queued.isEmpty && auto.session?.messages.contains { $0.role == .user && $0.text == "Use blue" } == true)
+        await snapshot(wc.window, "auto-failed")
+        doc.runs.testOptions = ["extra_env": script("auto-hang.json", [["say": "Again."], ["hang": true]])]
+        auto.retry()
+        await wait("Try again", timeout: 60) { doc.runs.transcript.contains { $0.text == "Again." } }
+        doc.runs.stop()
+        await wait("Stop", timeout: 20) { !doc.runs.isRunning }
+        await sleep(0.5)
+        check("Try again runs with the same choices, and Stop cancels it", doc.project.runs.last?.status == "cancelled" && doc.project.runs.count == 3, "\(doc.project.runs.map(\.status))")
+        let before = doc.project
+        doc.setMode("expert")
+        await sleep(0.6)
+        check("Expert Mode shows the generated spec", doc.editor.text == before.spec)
+        await snapshot(wc.window, "auto-expert")
+        doc.setMode("auto")
+        await sleep(0.4)
+        check("switching keeps the prompt, answers, spec, media and runs", doc.project.prompt == before.prompt && doc.project.auto == before.auto && doc.project.spec == before.spec && doc.project.media == before.media && doc.project.runs == before.runs)
+        doc.save()
+        let reopened = try? ProjectDocument.open(url)
+        check("reopening shows the same conversation", reopened?.auto.session?.messages.count == auto.session?.messages.count && reopened?.project.isAuto == true)
+        reopened?.auto.opened()
+        check("another window on the project can't run the Auto flow", reopened?.auto.busyElsewhere == true && !auto.busyElsewhere)
+        let systemPrompt = (try? String(contentsOfFile: (first?.folder ?? "") + "/logs/prompt-system.md", encoding: .utf8)) ?? ""
+        check("the run is told to decide everything itself", systemPrompt.contains("## Auto mode"))
+        wc.close()
+        await sleep(0.5)
     }
 
     private static func body() async {
@@ -186,7 +401,7 @@ enum SelfTest {
         let projectDir = scratch.appendingPathComponent("proj")
         try? fm.createDirectory(at: projectDir, withIntermediateDirectories: true)
         let projectURL = projectDir.appendingPathComponent("Launch teaser.cutproj")
-        delegate.createProject(name: "Launch teaser", intent: "marketing", intentOther: nil, template: nil, templateFile: nil, at: projectURL)
+        delegate.createProject(name: "Launch teaser", intent: "marketing", intentOther: nil, template: nil, templateFile: nil, mode: "expert", at: projectURL)
         guard let wc = delegate.controllers.first else { check("a project window opens", false); return }
         var doc = wc.doc
         check("a project window opens with the intent's template", doc.project.spec.hasPrefix("# Launch teaser: marketing video"), String(doc.project.spec.prefix(60)))

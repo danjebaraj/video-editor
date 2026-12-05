@@ -1,5 +1,24 @@
 {
   "$defs": {
+    "Answer": {
+      "properties": {
+        "answer": {
+          "type": "string"
+        },
+        "asked": {
+          "type": "string"
+        },
+        "question": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "question",
+        "answer",
+        "asked"
+      ],
+      "type": "object"
+    },
     "AppCapture": {
       "description": "App recording: during a production run Claude Code can open a desktop app or a web app,\noperate it and record the screen, to make footage the spec asks for.",
       "properties": {
@@ -60,6 +79,43 @@
         "id",
         "name"
       ],
+      "type": "object"
+    },
+    "AutoState": {
+      "properties": {
+        "answers": {
+          "description": "Every question the Assistant asked in Auto mode, with the answer given.",
+          "items": {
+            "$ref": "#/$defs/Answer"
+          },
+          "type": "array"
+        },
+        "fix_rounds": {
+          "items": {
+            "$ref": "#/$defs/FixRound"
+          },
+          "type": "array"
+        },
+        "media_only": {
+          "description": "Use only the media provided: nothing is recorded.",
+          "type": "boolean"
+        },
+        "session": {
+          "description": "The Auto conversation's entry in `assistant_sessions`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "spec_source": {
+          "description": "Hash of the prompt, answers and media notes the spec was last written from. When it no\nlonger matches, the spec is stale.",
+          "type": "string"
+        },
+        "spec_written": {
+          "description": "Hash of the spec as the Assistant left it; a different spec was edited in Expert Mode.",
+          "type": "string"
+        }
+      },
       "type": "object"
     },
     "BrandPreset": {
@@ -285,6 +341,32 @@
           "default": "smooth"
         }
       },
+      "type": "object"
+    },
+    "FixRound": {
+      "description": "One automatic fix round, kept so it can be undone.",
+      "properties": {
+        "at": {
+          "type": "string"
+        },
+        "round": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "spec_before": {
+          "type": "string"
+        },
+        "summary": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "round",
+        "at",
+        "summary",
+        "spec_before"
+      ],
       "type": "object"
     },
     "FontRef": {
@@ -852,6 +934,21 @@
       },
       "type": "object"
     },
+    "ProjectMode": {
+      "oneOf": [
+        {
+          "enum": [
+            "auto"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "expert",
+          "description": "The spec editor with its inspectors. Projects saved before Auto mode existed.",
+          "type": "string"
+        }
+      ]
+    },
     "Provider": {
       "description": "The assistant and production provider (Settings › Assistant).",
       "oneOf": [
@@ -1185,6 +1282,9 @@
       },
       "type": "array"
     },
+    "auto": {
+      "$ref": "#/$defs/AutoState"
+    },
     "brand": {
       "anyOf": [
         {
@@ -1238,6 +1338,10 @@
       },
       "type": "array"
     },
+    "mode": {
+      "$ref": "#/$defs/ProjectMode",
+      "description": "How the window works: a conversation that writes the spec, or the spec editor\n(FEAT-sweet-meadow-T9FK). Absent: Expert."
+    },
     "models": {
       "$ref": "#/$defs/Models",
       "default": {
@@ -1258,6 +1362,10 @@
         "$ref": "#/$defs/OutputConfig"
       },
       "type": "array"
+    },
+    "prompt": {
+      "description": "Auto mode: what the video should be, in the user's words (Markdown). Never written by the\nAssistant.",
+      "type": "string"
     },
     "run_configs": {
       "default": [],

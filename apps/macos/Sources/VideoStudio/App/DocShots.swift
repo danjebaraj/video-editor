@@ -232,7 +232,7 @@ enum DocShots {
         // MARK: Project
         note("Project")
         let projectURL = root.appendingPathComponent("Diagram editor launch.cutproj")
-        delegate.createProject(name: "Diagram editor launch", intent: "product_demo", intentOther: nil, template: nil, templateFile: nil, at: projectURL)
+        delegate.createProject(name: "Diagram editor launch", intent: "product_demo", intentOther: nil, template: nil, templateFile: nil, mode: "expert", at: projectURL)
         guard let wc = delegate.controllers.first else { note("✘ the project window didn't open"); return }
         let doc = wc.doc
         let ed = doc.editor

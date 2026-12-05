@@ -151,6 +151,51 @@ fn key_event(code: u16, down: bool, flags: u64, text: Option<&[u16]>) {
     post(e);
 }
 
+/// Whether this app may send Apple Events to System Events; `ask` shows the system's prompt when
+/// the user hasn't decided yet (and waits for the answer).
+fn automation(ask: bool) -> bool {
+    #[repr(C)]
+    struct AEDesc {
+        kind: u32,
+        data: *mut c_void,
+    }
+    #[link(name = "CoreServices", kind = "framework")]
+    extern "C" {
+        fn AECreateDesc(kind: u32, data: *const c_void, size: isize, out: *mut AEDesc) -> i16;
+        fn AEDisposeDesc(desc: *mut AEDesc) -> i16;
+        fn AEDeterminePermissionToAutomateTarget(target: *const AEDesc, class: u32, id: u32, ask: u8) -> i32;
+    }
+    const BUNDLE_ID: u32 = u32::from_be_bytes(*b"bund");
+    const ANY: u32 = u32::from_be_bytes(*b"****");
+    const NOT_RUNNING: i32 = -600;
+    let id = "com.apple.systemevents";
+    let check = || {
+        let mut target = AEDesc { kind: 0, data: std::ptr::null_mut() };
+        // SAFETY: the descriptor copies `id`, is only read by the check, and is disposed of here.
+        unsafe {
+            if AECreateDesc(BUNDLE_ID, id.as_ptr().cast(), id.len() as isize, &mut target) != 0 {
+                return -1;
+            }
+            let status = AEDeterminePermissionToAutomateTarget(&target, ANY, ANY, ask as u8);
+            AEDisposeDesc(&mut target);
+            status
+        }
+    };
+    let mut status = check();
+    if status == NOT_RUNNING {
+        // it quits by itself when idle, and the permission can only be read while it runs
+        let _ = run("/usr/bin/open", &["-gj", "-b", id]);
+        for _ in 0..20 {
+            pause(50);
+            status = check();
+            if status != NOT_RUNNING {
+                break;
+            }
+        }
+    }
+    status == 0
+}
+
 fn run(program: &str, args: &[&str]) -> Result<String> {
     let out = Command::new(program).args(args).stdin(Stdio::null()).output()?;
     if !out.status.success() {
@@ -203,6 +248,7 @@ impl Backend for MacBackend {
             Permissions {
                 screen_recording: CGPreflightScreenCaptureAccess(),
                 accessibility: AXIsProcessTrusted(),
+                automation: automation(false),
                 supported: true,
             }
         }
@@ -225,6 +271,9 @@ impl Backend for MacBackend {
                 "/usr/bin/open",
                 &["x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"],
             );
+        }
+        if !automation(false) {
+            automation(true); // shows the system's prompt the first time
         }
         self.permissions()
     }

@@ -76,7 +76,7 @@ install_app() { # the Release build → /Applications
     for pid in $(installed_pids); do
       osascript -l JavaScript -e "ObjC.import('AppKit'); \$.NSRunningApplication.runningApplicationWithProcessIdentifier($pid).terminate" >/dev/null 2>&1
     done
-    for i in {1..50}; do installed_pids >/dev/null || break; sleep 0.2; done
+    for i in {1..75}; do installed_pids >/dev/null || break; sleep 0.2; done
     if installed_pids >/dev/null; then
       echo "✘ Syncfusion Video Studio is still running: quit it, then build again." >&2
       return 1
@@ -105,6 +105,7 @@ case "$1" in
     VS_SELFTEST="$scratch" "build/DD/Build/Products/Debug/$APP_NAME/Contents/MacOS/Syncfusion Video Studio"
     code=$?
     cat "$scratch/selftest.log" 2>/dev/null
+    [[ $code == 0 ]] && { ./scripts/check-quit.sh "$scratch" || code=1 }
     exit $code
     ;;
   docshots)
