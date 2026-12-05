@@ -186,6 +186,12 @@ final class AutoModel: ObservableObject {
         }
     }
 
+    /// Sends an instruction again, after a share row gave the Assistant access (BUG-candid-wren-J4VX).
+    func resend(_ text: String) {
+        guard !text.isEmpty, !busyElsewhere, !document.runs.isRunning, !chat.isRunning, AppState.shared.assistantAvailable else { return }
+        submit(text)
+    }
+
     @discardableResult
     private func submit(_ text: String) -> Bool {
         guard let turn: AutoTurn = call("send", ["text": text]), begin(turn, text: text) else { return false }

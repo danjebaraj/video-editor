@@ -66,6 +66,9 @@ final class ProjectDocument: ObservableObject, Identifiable {
     @Published var showPreview = false { didSet { if showPreview != oldValue { previewChanged() } } }
     @Published var showFindBar = false
     /// Auto mode's Media panel (remembered for new windows).
+    /// Auto mode's Media panel tab (BUG-candid-wren-J4VX): per window, not saved in the project.
+    enum MediaPanelTab: String { case media, reference }
+    @Published var mediaPanelTab: MediaPanelTab = .media
     @Published var showMediaPanel = UserDefaults.standard.object(forKey: "autoMediaPanel") as? Bool ?? true { didSet { UserDefaults.standard.set(showMediaPanel, forKey: "autoMediaPanel") } }
     @Published var findShowsReplace = false
     @Published var selectedRunConfigID: String? { didSet { if selectedRunConfigID != oldValue { refreshOutputs() } } }

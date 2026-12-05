@@ -98,6 +98,17 @@ pub enum AssistantEvent {
     Blocked {
         reason: String,
     },
+    /// The agent was denied reading a path outside the session (BUG-candid-wren-J4VX). The app
+    /// offers to share it: `folder` is the nearest existing folder of `path`, `file` is `path`
+    /// when it is an existing file. Each is absent when it may not be offered; the event is only
+    /// sent when at least one is present, once per path per turn.
+    ShareRequest {
+        path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        folder: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        file: Option<String>,
+    },
     Question {
         id: String,
         questions: Vec<Question>,
@@ -376,6 +387,113 @@ pub fn lost_context_notice(reason: &str) -> String {
     )
 }
 
+/// `existing` reference entries with `adding` appended (BUG-candid-wren-J4VX): absolute,
+/// normalized paths (`~` expanded), no duplicates, and nothing inside a folder that is already
+/// shared. Relative paths are ignored.
+pub fn merge_references(existing: &[String], adding: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = existing.to_vec();
+    for raw in adding {
+        let p = paths::normalize(&paths::expand_tilde(raw.trim()));
+        if !p.is_absolute() {
+            continue;
+        }
+        let covered = out.iter().any(|e| {
+            let e = Utf8Path::new(e);
+            paths::starts_with_path(&p, e) && (paths::starts_with_path(e, &p) || e.is_dir())
+        });
+        if !covered {
+            out.push(p.to_string());
+        }
+    }
+    out
+}
+
+/// One reference entry as the Reference tab shows it.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ReferenceEntry {
+    pub path: String,
+    /// `folder`, `file` or `missing`.
+    pub kind: String,
+}
+
+pub fn reference_entries(entries: &[String]) -> Vec<ReferenceEntry> {
+    entries
+        .iter()
+        .map(|e| {
+            let p = Utf8Path::new(e);
+            let kind = if p.is_dir() {
+                "folder"
+            } else if p.exists() {
+                "file"
+            } else {
+                "missing"
+            };
+            ReferenceEntry { path: e.clone(), kind: kind.into() }
+        })
+        .collect()
+}
+
+/// Places never offered for sharing: system folders (BUG-candid-wren-J4VX).
+const UNSHAREABLE_ROOTS: &[&str] = if cfg!(windows) {
+    &["C:\\Windows", "C:\\Program Files", "C:\\Program Files (x86)", "C:\\ProgramData"]
+} else {
+    &["/System", "/Library", "/private", "/usr", "/bin", "/sbin", "/etc", "/dev", "/cores"]
+};
+
+/// Whether a folder or file may be offered for sharing: not a system folder, not the user's
+/// whole home folder (or anything above it), and not the home folder's Library or hidden
+/// entries (keys, credentials). `home` is the user's home folder, when known.
+pub fn shareable(p: &Utf8Path, home: Option<&Utf8Path>) -> bool {
+    let p = paths::normalize(p);
+    if !p.is_absolute() {
+        return false;
+    }
+    // temporary folders are where downloads get unpacked; on macOS they resolve under /private
+    let temp: Vec<Utf8PathBuf> = Utf8PathBuf::from_path_buf(std::env::temp_dir())
+        .ok()
+        .into_iter()
+        .flat_map(|t| [paths::canonical_or_normal(&t), t])
+        .chain(if cfg!(windows) { vec![] } else { vec!["/tmp".into(), "/private/tmp".into()] })
+        .collect();
+    let in_temp = temp.iter().any(|t| paths::starts_with_path(&p, t) && p != *t);
+    if !in_temp && UNSHAREABLE_ROOTS.iter().any(|r| paths::starts_with_path(&p, Utf8Path::new(r))) {
+        return false;
+    }
+    if let Some(home) = home.map(paths::normalize) {
+        if paths::starts_with_path(&home, &p) {
+            return false;
+        }
+        if let Ok(rest) = p.strip_prefix(&home) {
+            if let Some(first) = rest.components().next() {
+                let first = first.as_str();
+                if first.starts_with('.')
+                    || first.eq_ignore_ascii_case("Library")
+                    || first.eq_ignore_ascii_case("AppData")
+                {
+                    return false;
+                }
+            }
+        }
+    }
+    true
+}
+
+/// What the app may offer to share for a path the agent was denied reading: the nearest
+/// existing folder and, when the path is an existing file, the file. `None` when neither may be
+/// offered (system folders, the whole home folder, nothing on disk).
+pub fn share_offer(target: &Utf8Path, home: Option<&Utf8Path>) -> Option<AssistantEvent> {
+    let target = paths::normalize(target);
+    if !target.is_absolute() {
+        return None;
+    }
+    let file = (target.is_file() && shareable(&target, home)).then(|| target.to_string());
+    let folder = target.ancestors().find(|a| a.is_dir()).filter(|f| shareable(f, home)).map(|f| f.to_string());
+    if file.is_none() && folder.is_none() {
+        return None;
+    }
+    Some(AssistantEvent::ShareRequest { path: target.to_string(), folder, file })
+}
+
 /// Follows a turn to its end on a background thread.
 fn follow(
     s: Session,
@@ -413,6 +531,18 @@ fn follow(
         let mut tools: HashMap<String, (String, serde_json::Value)> = HashMap::new();
         let mut pending: HashMap<String, Value> = HashMap::new();
         let mut exit: Option<(i32, String)> = None;
+        let home = paths::home_dir();
+        let mut offered: std::collections::HashSet<Utf8PathBuf> = std::collections::HashSet::new();
+        // a read outside the session: offer to share it, once per path per turn
+        let mut offer_share = |tool: &str, input: &Value| {
+            if let Some(target) = policy.unreadable_target(tool, input) {
+                if offered.insert(paths::normalize(&target)) {
+                    if let Some(e) = share_offer(&target, home.as_deref()) {
+                        sink.emit(&e);
+                    }
+                }
+            }
+        };
         let check_spec = |last: &mut String| {
             if let Ok(now) = std::fs::read_to_string(&spec_path) {
                 let now = now.replace("\r\n", "\n");
@@ -453,6 +583,10 @@ fn follow(
                                 text: is_error.then(|| tool_failure(&name, &input, &dir, &content)),
                             });
                         }
+                        // with the pre-tool hook, a denied read comes back as a failed call
+                        if is_error {
+                            offer_share(&name, &input);
+                        }
                         if !is_error && matches!(name.as_str(), "Edit" | "Write" | "MultiEdit") {
                             check_spec(&mut last_spec);
                         }
@@ -462,6 +596,7 @@ fn follow(
                         Decision::Deny(reason) => {
                             process.deny(&request_id, &format!("{reason} This is blocked by Syncfusion Video Studio."));
                             emit(AssistantEvent::Blocked { reason });
+                            offer_share(&tool_name, &input);
                         }
                         Decision::AskUser => {
                             let questions = stream::questions(&input);
@@ -707,6 +842,115 @@ mod tests {
         assert_eq!(h.len(), 2);
         assert_eq!(apply_hunks("a\nb\nc", &h, &[true, true]), "x\na\nb\nc\ny");
         assert_eq!(apply_hunks("a\nb\nc", &h, &[true, false]), "x\na\nb\nc");
+    }
+
+    #[test]
+    fn references_merge_without_duplicates() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = paths::canonical_or_normal(Utf8Path::from_path(dir.path()).unwrap());
+        std::fs::create_dir_all(root.join("docs/sub")).unwrap();
+        std::fs::write(root.join("docs/sub/a.md"), "x").unwrap();
+        std::fs::write(root.join("readme.md"), "x").unwrap();
+        let docs = root.join("docs").to_string();
+        let merged = merge_references(
+            std::slice::from_ref(&docs),
+            &[
+                root.join("docs/sub/a.md").to_string(),
+                format!("{}/./", docs),
+                root.join("readme.md").to_string(),
+                root.join("readme.md").to_string(),
+                "relative/x".into(),
+            ],
+        );
+        assert_eq!(merged, vec![docs.clone(), root.join("readme.md").to_string()]);
+        let kinds: Vec<String> =
+            reference_entries(&[docs, root.join("readme.md").to_string(), root.join("gone").to_string()])
+                .into_iter()
+                .map(|e| e.kind)
+                .collect();
+        assert_eq!(kinds, ["folder", "file", "missing"]);
+    }
+
+    /// BUG-candid-wren-J4VX: what a denied read may offer to share.
+    #[test]
+    fn share_offers() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = paths::canonical_or_normal(Utf8Path::from_path(dir.path()).unwrap());
+        let home = root.join("home");
+        let app = home.join("git/just-note");
+        std::fs::create_dir_all(app.join("docs")).unwrap();
+        std::fs::write(app.join("README.md"), "x").unwrap();
+        std::fs::write(home.join("notes.txt"), "x").unwrap();
+        std::fs::create_dir_all(home.join(".ssh")).unwrap();
+        std::fs::write(home.join(".ssh/id"), "x").unwrap();
+        let offer = |p: Utf8PathBuf| share_offer(&p, Some(&home));
+        let folder_and_file = |e: Option<AssistantEvent>| match e {
+            Some(AssistantEvent::ShareRequest { folder, file, .. }) => (folder, file),
+            other => panic!("{other:?}"),
+        };
+        // a file: its folder and the file itself
+        assert_eq!(
+            folder_and_file(offer(app.join("README.md"))),
+            (Some(app.to_string()), Some(app.join("README.md").to_string()))
+        );
+        // a folder: the folder only; a missing path: its nearest existing folder
+        assert_eq!(folder_and_file(offer(app.join("docs"))), (Some(app.join("docs").to_string()), None));
+        assert_eq!(folder_and_file(offer(app.join("docs/missing/x.md"))), (Some(app.join("docs").to_string()), None));
+        // never the whole home folder, its hidden entries, or system folders
+        assert_eq!(folder_and_file(offer(home.join("notes.txt"))), (None, Some(home.join("notes.txt").to_string())));
+        assert!(offer(home.clone()).is_none());
+        assert!(offer(home.join(".ssh/id")).is_none());
+        if !cfg!(windows) {
+            assert!(offer("/System/Library/CoreServices".into()).is_none());
+            assert!(offer("/".into()).is_none());
+            assert!(!shareable("/Library/Preferences".into(), Some(&home)));
+            assert!(!shareable("/private/etc/hosts".into(), Some(&home)));
+        } else {
+            assert!(!shareable("C:\\Windows\\System32".into(), Some(&home)));
+            assert!(!shareable("C:\\Program Files\\App".into(), Some(&home)));
+        }
+    }
+
+    /// BUG-candid-wren-J4VX: a shared file allows exactly that file; a shared folder everything
+    /// under it; a shared entry that no longer exists is skipped.
+    #[test]
+    fn shared_files_and_folders_scope_reads() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = paths::canonical_or_normal(Utf8Path::from_path(dir.path()).unwrap());
+        let docs = root.join("docs");
+        std::fs::create_dir_all(docs.join("a/b")).unwrap();
+        std::fs::write(docs.join("a/b/deep.md"), "x").unwrap();
+        let app = root.join("app");
+        std::fs::create_dir_all(&app).unwrap();
+        std::fs::write(app.join("README.md"), "x").unwrap();
+        std::fs::write(app.join("secret.md"), "x").unwrap();
+        let gone = root.join("gone");
+        let request = AssistantRequest {
+            session_dir: root.join("session"),
+            spec: String::new(),
+            prompt: String::new(),
+            model: "sonnet".into(),
+            codex_model: None,
+            effort: None,
+            web_access: false,
+            resume: None,
+            read_paths: vec![],
+            reference_paths: vec![docs.clone(), app.join("README.md"), gone.clone()],
+            project_summary: String::new(),
+            media: vec![],
+            cutline: None,
+            helper: None,
+            extra_env: BTreeMap::new(),
+            auto_context: None,
+        };
+        let s = prepare_session(&request).unwrap();
+        let read = |p: Utf8PathBuf| s.policy.decide("Read", &json!({"file_path": p.to_string()}));
+        assert_eq!(read(app.join("README.md")), Decision::Allow);
+        assert!(matches!(read(app.join("secret.md")), Decision::Deny(_)), "a sibling of a shared file stays private");
+        assert_eq!(read(docs.join("a/b/deep.md")), Decision::Allow);
+        assert!(!s.reference_paths.contains(&gone), "a missing entry is skipped");
+        assert!(s.system_prompt.contains("shared these files") && s.system_prompt.contains("README.md"));
+        assert!(!s.system_prompt.contains("gone"));
     }
 
     #[test]

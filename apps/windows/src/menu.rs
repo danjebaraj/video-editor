@@ -45,6 +45,7 @@ const VIEW: &[Item] = &[
     ("mode_auto", "Au&to Mode\tCtrl+Alt+1"),
     ("mode_expert", "&Expert Mode\tCtrl+Alt+2"),
     ("auto_media", "Auto Mode Me&dia Panel\tCtrl+Alt+M"),
+    ("auto_reference", "Auto Mode &Reference\tCtrl+Alt+R"),
     ("", ""),
     ("toggle_preview", "Toggle &Source / Preview\tCtrl+/"),
     ("", ""),

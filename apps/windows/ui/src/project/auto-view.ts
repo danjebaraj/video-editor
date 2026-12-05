@@ -24,6 +24,8 @@ export interface AutoView {
   editor: SpecEditor;
   send(): void;
   toggleMedia(): void;
+  /** Ctrl+Alt+R: the Media panel with the Reference tab (BUG-candid-wren-J4VX). */
+  showReference(): void;
 }
 
 export function autoView(w: ProjectWindow, thumb: (m: MediaItem) => HTMLElement, splitter: HTMLElement): AutoView {
@@ -253,7 +255,47 @@ export function autoView(w: ProjectWindow, thumb: (m: MediaItem) => HTMLElement,
     if (c === 0) w.addMediaDialog();
     else if (c === 1) w.addMediaFolderDialog();
   };
-  const media = h('aside', { class: 'sidebar auto-media', 'aria-label': 'Media' }, h('div', { class: 'row' }, h('strong', { class: 'grow' }, 'Media'), iconButton(Icons.add, 'Add media', add)), list);
+  // MARK: Reference tab (BUG-candid-wren-J4VX): folders and files the Assistant may read
+
+  const refList = h('div', { class: 'auto-media-list auto-reference-list' });
+  let refDrawn = '';
+  effect([d.project], async () => {
+    const entries = d.p.assistant_folders ?? [];
+    const key = JSON.stringify(entries);
+    if (key === refDrawn) return;
+    refDrawn = key;
+    const info = entries.length ? await core<{ path: string; kind: string }[]>('assistant.reference_entries', { paths: entries }).catch(() => entries.map((path) => ({ path, kind: 'folder' }))) : [];
+    if (key !== refDrawn) return;
+    clear(refList, info.length ? info.map(referenceRow) : emptyState('Nothing shared yet', 'Add briefs, docs or source folders the Assistant should read. Media folders are already readable.'));
+  });
+
+  function referenceRow(r: { path: string; kind: string }): HTMLElement {
+    const menu = async (e: Event) => {
+      e.preventDefault();
+      const c = await confirm(fileName(r.path), r.path, ['Show in Explorer', 'Remove', 'Cancel']);
+      if (c === 0) request('shell.reveal', { path: r.path });
+      else if (c === 1) a.removeReference(r.path);
+    };
+    return h('div', { class: 'auto-media-item', oncontextmenu: menu },
+      h('div', { class: 'row' }, icon(r.kind === 'file' ? Icons.document : Icons.folder),
+        h('div', { class: 'grow' }, h('div', { class: 'name' }, fileName(r.path)), h('div', { class: 'muted small path', title: r.path }, r.path)),
+        r.kind === 'missing' ? h('span', { class: 'badge danger', title: 'Not found. The Assistant skips it.' }, 'Missing') : null,
+        iconButton(Icons.more, `Actions for ${fileName(r.path)}`, menu)));
+  }
+
+  // the selected tab is this window's, not the project's
+  const tab = new Signal<'media' | 'reference'>('media');
+  const tabs = h('div', { class: 'segmented grow', role: 'tablist', 'aria-label': 'Media panel' });
+  const addButton = h('span');
+  effect([tab, d.project], () => {
+    const n = (d.p.assistant_folders ?? []).length;
+    clear(tabs, (['media', 'reference'] as const).map((t) => h('button', { role: 'tab', 'aria-selected': String(tab.value === t), class: tab.value === t ? 'selected' : '', onclick: () => (tab.value = t) },
+      t === 'media' ? 'Media' : 'Reference', t === 'reference' && n ? h('span', { class: 'badge' }, String(n)) : null)));
+    clear(addButton, tab.value === 'media' ? iconButton(Icons.add, 'Add media', add) : iconButton(Icons.add, 'Share folders or files with the Assistant', () => a.pickReferences()));
+    list.hidden = tab.value !== 'media';
+    refList.hidden = tab.value !== 'reference';
+  });
+  const media = h('aside', { class: 'sidebar auto-media', 'aria-label': 'Media' }, h('div', { class: 'row' }, tabs, addButton), list, refList);
   // width and collapsed state are this window's
   const stored = `auto-media:${d.p.id}`;
   const remember = () => {
@@ -280,7 +322,9 @@ export function autoView(w: ProjectWindow, thumb: (m: MediaItem) => HTMLElement,
     target.addEventListener('dragover', (e) => e.preventDefault());
     target.addEventListener('drop', (e) => {
       e.preventDefault();
-      d.addMedia(droppedPaths(e));
+      // dropped on the Reference tab: shared with the Assistant, not added as media
+      if (target === media && tab.value === 'reference') a.addReferences(droppedPaths(e));
+      else d.addMedia(droppedPaths(e));
     });
   }
   try {
@@ -290,7 +334,14 @@ export function autoView(w: ProjectWindow, thumb: (m: MediaItem) => HTMLElement,
   } catch {
     /* defaults */
   }
-  return { el, editor, send, toggleMedia: () => (collapse(!media.hidden), remember()) };
+  const showReference = () => {
+    if (media.hidden) {
+      collapse(false);
+      remember();
+    }
+    tab.value = 'reference';
+  };
+  return { el, editor, send, toggleMedia: () => (collapse(!media.hidden), remember()), showReference };
 }
 
 function name(m: MediaItem): string {

@@ -203,6 +203,10 @@ fluent-button.danger-button { --colorBrandBackground: var(--danger); margin: 0 0
 .msg.tool.failed:not([open]) summary { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 .msg.error { color: var(--danger); background: rgba(196, 43, 28, 0.08); padding: 8px; border-radius: var(--radius); }
 .msg.usage { text-align: right; }
+.msg.share { display: flex; flex-direction: column; gap: 6px; padding: 8px; border-radius: var(--radius); background: var(--card); }
+.msg.share code { font-family: var(--font-mono); font-size: 12px; word-break: break-all; }
+.auto-reference-list .path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.auto-media .segmented .badge { margin-left: 4px; }
 .starters { display: flex; flex-direction: column; gap: 8px; align-items: stretch; }
 .composer-area { border-top: 1px solid var(--stroke); padding: 8px 12px; display: flex; flex-direction: column; gap: 6px; }
 .composer { min-height: 72px; }

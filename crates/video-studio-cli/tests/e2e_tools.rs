@@ -675,6 +675,79 @@ fn assistant_edits_arrive_as_hunks_and_accepted_hunks_reach_the_spec() {
     assert_eq!(assistant::apply_hunks(SPEC, &hunks, &[false, false]), SPEC, "rejecting restores the previous text");
 }
 
+/// BUG-candid-wren-J4VX: a read outside the session is denied and comes back as an offer to
+/// share the path; once it is shared, the same read is allowed.
+#[test]
+fn assistant_offers_to_share_what_it_may_not_read() {
+    let w = World::new();
+    let app = w.root.join("git/just-note");
+    std::fs::create_dir_all(&app).unwrap();
+    std::fs::write(app.join("README.md"), "Just Notes: recurring tasks.").unwrap();
+    std::fs::write(app.join("CHANGELOG.md"), "1.0").unwrap();
+    let turn = |name: &str, reference_paths: Vec<Utf8PathBuf>, steps: Value| {
+        w.set_script(steps);
+        let mut extra_env = BTreeMap::new();
+        extra_env.insert("FAKE_CLAUDE_SCRIPT".to_string(), w.script.to_string());
+        extra_env.insert("FAKE_CLAUDE_TRACE".to_string(), w.trace.to_string());
+        let request = AssistantRequest {
+            session_dir: w.root.join("assistant").join(name),
+            spec: SPEC.into(),
+            prompt: "Make a tutorial for my app; the docs are in ~/git/just-note".into(),
+            model: "sonnet".into(),
+            codex_model: None,
+            effort: None,
+            web_access: false,
+            resume: None,
+            read_paths: vec![],
+            reference_paths,
+            project_summary: String::new(),
+            helper: Some(VIDEO_STUDIO.into()),
+            extra_env,
+            auto_context: Some("Auto mode.".into()),
+            media: Vec::new(),
+            cutline: None,
+        };
+        let sink = Arc::new(Collect::default());
+        let handle = assistant::start(&request, &fake_claude_info(), sink.clone()).unwrap();
+        handle.wait();
+        let events = sink.0.lock().unwrap().clone();
+        events
+            .into_iter()
+            .filter_map(|e| match e {
+                AssistantEvent::ShareRequest { path, folder, file } => Some((path, folder, file)),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let readme = app.join("README.md");
+    let read = |p: &Utf8PathBuf| json!({"tool": "Read", "input": {"file_path": p.to_string()}});
+
+    let offers = turn("s1", vec![], json!([read(&readme), read(&readme), {"result": {"text": "Please share it."}}]));
+    assert_eq!(
+        offers,
+        vec![(readme.to_string(), Some(app.to_string()), Some(readme.to_string()))],
+        "one offer per path per turn, with the folder and the file"
+    );
+    let calls = w.tool_calls();
+    assert!(calls.iter().all(|c| c.1 == "deny"), "{calls:?}");
+    // the system prompt points at the control Auto mode has
+    let trace = w.trace();
+    let args = trace[0]["args"].to_string();
+    assert!(args.contains("Reference in the Media panel") && !args.contains("Folders button"), "{args}");
+
+    // shared as a single file: that file is readable, its sibling isn't and is offered in turn
+    std::fs::remove_file(&w.trace).unwrap();
+    let changelog = app.join("CHANGELOG.md");
+    let offers =
+        turn("s2", vec![readme.clone()], json!([read(&readme), read(&changelog), {"result": {"text": "Done."}}]));
+    let calls = w.tool_calls();
+    let verdict = |needle: &str| calls.iter().find(|c| c.3.contains(needle)).map(|c| c.1.clone()).unwrap();
+    assert_eq!(verdict("README.md"), "allow", "a shared file is readable");
+    assert_eq!(verdict("CHANGELOG.md"), "deny", "its sibling is not");
+    assert_eq!(offers.len(), 1);
+    assert_eq!(offers[0].0, changelog.to_string());
+}
+
 #[test]
 fn assistant_can_be_stopped() {
     let w = World::new();

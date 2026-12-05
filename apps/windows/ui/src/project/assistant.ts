@@ -4,12 +4,12 @@
 import { core, request, on, errorText } from '../bridge';
 import { Signal } from '../store';
 import { assistantAvailable, assistantSetupProblem } from '../app-state';
-import { toast } from '../dialogs';
+import { confirm, openFiles, openFolders, toast } from '../dialogs';
 import type { ProjectDocument } from './document';
 import type { ClaudeQuestion, Hunk, Issue } from '../types';
 
 export interface ChatMessage {
-  role: 'user' | 'assistant' | 'tool' | 'note' | 'usage' | 'error' | 'question' | 'auto';
+  role: 'user' | 'assistant' | 'tool' | 'note' | 'usage' | 'error' | 'question' | 'auto' | 'share';
   text: string;
   toolId?: string;
   detail?: string;
@@ -18,6 +18,8 @@ export interface ChatMessage {
   question?: { id: string; questions: ClaudeQuestion[]; state: 'pending' | 'answered' | 'cancelled'; answer?: string };
   /** A row of the Auto conversation (auto-view.ts): changed spec sections, a fix round or a run. */
   auto?: { sections?: string[]; fixed?: string[]; round?: string; undone?: boolean; run?: string };
+  /** The Assistant was denied reading a path outside the session (BUG-candid-wren-J4VX). */
+  share?: { path: string; folder?: string; file?: string; state: 'pending' | 'shared' | 'dismissed' };
 }
 
 /** A turn of Auto mode, as the core's `auto.*` operations return it. */
@@ -75,6 +77,10 @@ export class Assistant {
   private autoFile: string | null = null;
   onAutoTurn: (file: string | null, ok: boolean) => void = () => {};
   onAnswered: (answers: Record<string, string>) => void = () => {};
+  /** Auto mode sends an instruction again after a share row gave access. */
+  onResendAuto: (text: string) => void = () => {};
+  /** What was last sent in each session, so a share row can send it again. */
+  private lastSent = new Map<string, { text: string; display?: string; auto: boolean }>();
   /** The session the running turn belongs to; another one may be shown meanwhile. */
   private turnSession = '';
 
@@ -163,6 +169,7 @@ export class Assistant {
     if (!opts.silent && s.autoNamed && s.messages.filter((m) => m.role === 'user').length === 1) {
       s.name = (opts.display ?? prompt).slice(0, 48);
     }
+    if (!opts.auto || prompt.trim()) this.lastSent.set(s.id, { text: prompt, display: opts.display, auto: !!opts.auto });
     this.turnSession = s.id;
     this.autoTurn = !!opts.auto;
     this.autoFile = null;
@@ -197,6 +204,52 @@ export class Assistant {
       this.push({ role: 'error', text: errorText(e) });
       if (this.autoTurn) this.onAutoTurn(null, false);
     }
+  }
+
+  // MARK: Reference (folders and files the Assistant may read; BUG-candid-wren-J4VX)
+
+  /** Adds folders or files: absolute, no duplicates, nothing inside a folder already shared. */
+  async addReferences(paths: string[]) {
+    if (!paths.length) return;
+    const merged = await core<string[]>('assistant.merge_references', { existing: this.doc.p.assistant_folders ?? [], adding: paths });
+    if (JSON.stringify(merged) !== JSON.stringify(this.doc.p.assistant_folders ?? [])) this.doc.update((p) => (p.assistant_folders = merged), { outputs: false });
+  }
+
+  removeReference(path: string) {
+    this.doc.update((p) => (p.assistant_folders = (p.assistant_folders ?? []).filter((x) => x !== path)), { outputs: false });
+  }
+
+  /** The picker behind Reference's + and the Expert Reference button. */
+  async pickReferences() {
+    const c = await confirm('Share with Assistant', 'The Assistant can read (never change) what you choose while it helps write the spec. Nothing is copied.', ['Folders…', 'Files…', 'Cancel']);
+    if (c === 0) await this.addReferences(await openFolders('Share with Assistant', true));
+    else if (c === 1) await this.addReferences(await openFiles('Share with Assistant', [], true));
+  }
+
+  /** Share Folder / Share File: shares the path and sends the last message again. */
+  async share(m: ChatMessage, path: string) {
+    if (!m.share) return;
+    const session = this.sessions.value.find((s) => s.messages.includes(m));
+    await this.addReferences([path]);
+    m.share.state = 'shared';
+    this.sessions.emit();
+    this.persist();
+    if (!session || this.running.value) return;
+    const lastUser = [...session.messages].reverse().find((x) => x.role === 'user');
+    const last = this.lastSent.get(session.id) ?? (lastUser ? { text: lastUser.text, auto: session.id === this.doc.p.auto?.session } : undefined);
+    if (!last) return;
+    if (last.auto) this.onResendAuto(last.text);
+    else {
+      this.current.value = session.id;
+      this.send(last.text, { display: last.display });
+    }
+  }
+
+  dismissShare(m: ChatMessage) {
+    if (!m.share) return;
+    m.share.state = 'dismissed';
+    this.sessions.emit();
+    this.persist();
   }
 
   async gatherInfo() {
@@ -266,6 +319,14 @@ export class Assistant {
       case 'blocked':
         msgs.push({ role: 'note', text: `Blocked: ${e.reason}` });
         break;
+      case 'share_request': {
+        // one row per path per turn
+        const since = msgs.slice(msgs.map((m) => m.role).lastIndexOf('user') + 1);
+        if ((e.folder || e.file) && !since.some((m) => m.share?.path === e.path)) {
+          msgs.push({ role: 'share', text: e.path, share: { path: e.path, folder: e.folder ?? undefined, file: e.file ?? undefined, state: 'pending' } });
+        }
+        break;
+      }
       case 'question':
         msgs.push({ role: 'question', text: '', question: { id: e.id, questions: e.questions, state: 'pending' } });
         this.showTab('claude');

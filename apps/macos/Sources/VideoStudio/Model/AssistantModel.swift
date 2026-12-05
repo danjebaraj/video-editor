@@ -6,6 +6,16 @@ struct ChatMessage: Identifiable, Codable, Equatable {
         case user, assistant, tool, note, error, question, usage
         /// Auto mode: the spec was updated (`detail`: its sections), a fix round, a run.
         case specUpdated, fixRound, run
+        /// The Assistant wanted to read a path outside the session (`share`).
+        case share
+    }
+    /// A share row (BUG-candid-wren-J4VX): what the Assistant tried to read and what may be shared.
+    struct ShareOffer: Codable, Equatable {
+        enum State: String, Codable { case pending, shared, dismissed }
+        var path: String
+        var folder: String?
+        var file: String?
+        var state: State = .pending
     }
     enum QuestionState: String, Codable { case pending, answered, cancelled }
     var id = UUID()
@@ -21,6 +31,7 @@ struct ChatMessage: Identifiable, Codable, Equatable {
     var questionState: QuestionState?
     /// The run (`run`) or fix round (`fixRound`) the message is about.
     var refID: String?
+    var share: ShareOffer?
 }
 
 /// One conversation with the spec assistant. Its Claude session is resumed on every turn.
@@ -170,26 +181,71 @@ final class AssistantModel: ObservableObject {
         }
     }
 
-    // MARK: Shared folders
+    // MARK: Reference (folders and files the Assistant may read)
 
-    /// Lets Claude read a folder outside the project (briefs, docs, source material). Takes
-    /// effect on the next message.
-    func addFolders() {
+    /// `existing` with `adding` appended: standardized absolute paths, no duplicates, nothing
+    /// inside a folder that is already shared (BUG-candid-wren-J4VX).
+    nonisolated static func mergeReferences(_ existing: [String], _ adding: [String]) -> [String] {
+        var out = existing
+        for raw in adding {
+            let path = URL(fileURLWithPath: (raw as NSString).expandingTildeInPath).standardizedFileURL.path
+            guard path.hasPrefix("/"), !out.contains(path) else { continue }
+            let inside = out.contains { shared in
+                var dir: ObjCBool = false
+                return FileManager.default.fileExists(atPath: shared, isDirectory: &dir) && dir.boolValue && path.hasPrefix(shared.hasSuffix("/") ? shared : shared + "/")
+            }
+            if !inside { out.append(path) }
+        }
+        return out
+    }
+
+    /// Lets the Assistant read folders or files outside the project (briefs, docs, source
+    /// material). Takes effect on the next message.
+    func addReferences(_ paths: [String]) {
+        let merged = Self.mergeReferences(document.project.assistant_folders, paths)
+        if merged != document.project.assistant_folders { document.update { $0.assistant_folders = merged } }
+    }
+
+    /// The picker behind Reference's + and the Expert Reference menu.
+    func pickReferences() {
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
-        panel.canChooseFiles = false
+        panel.canChooseFiles = true
         panel.allowsMultipleSelection = true
         panel.prompt = "Share with Assistant"
-        panel.message = "The Assistant can read (never change) the folders you choose while helping with the spec."
+        panel.message = "The Assistant can read (never change) what you choose while it helps write the spec. Nothing is copied."
         guard panel.runModal() == .OK else { return }
-        let picked = panel.urls.map { $0.standardizedFileURL.path }
-        document.update { p in
-            for path in picked where !p.assistant_folders.contains(path) { p.assistant_folders.append(path) }
+        addReferences(panel.urls.map(\.path))
+    }
+
+    func removeReference(_ path: String) {
+        document.update { $0.assistant_folders.removeAll { $0 == path } }
+    }
+
+    /// What the last message in each session was, as sent, so a share row can send it again.
+    private var lastSent: [String: (text: String, display: String?, auto: Bool)] = [:]
+
+    /// Share Folder / Share File on a share row: shares `path` and sends the last message again,
+    /// so the Assistant continues with access.
+    func share(messageID: UUID, path: String) {
+        guard let session = sessions.first(where: { $0.messages.contains { $0.id == messageID } }) else { return }
+        addReferences([path])
+        update(messageID) { $0.share?.state = .shared }
+        save()
+        guard !isRunning else { return }
+        let last = lastSent[session.id] ?? session.messages.last(where: { $0.role == .user }).map { ($0.text, nil, session.id == document.project.auto.session) }
+        guard let last else { return }
+        if last.auto {
+            document.auto.resend(last.text)
+        } else {
+            currentID = session.id
+            send(last.text, displayText: last.display)
         }
     }
 
-    func removeFolder(_ path: String) {
-        document.update { $0.assistant_folders.removeAll { $0 == path } }
+    func dismissShare(messageID: UUID) {
+        update(messageID) { $0.share?.state = .dismissed }
+        save()
     }
 
     // MARK: Running
@@ -290,6 +346,7 @@ final class AssistantModel: ObservableObject {
         // Auto mode's own requests (fix rounds) aren't the user's words
         if auto == nil || !text.isEmpty { append(ChatMessage(role: .user, text: displayText ?? text, attachments: composed.labels)) }
         if auto == nil { draft = "" }
+        if auto == nil || !text.isEmpty { lastSent[session.id] = (text, displayText, auto != nil) }
 
         let p = document.project
         // Read as plain JSON: `media` goes back to the core untouched (HEIC photos in it get
@@ -407,6 +464,14 @@ final class AssistantModel: ObservableObject {
             }
         case "blocked":
             append(ChatMessage(role: .note, text: "Blocked: " + (e.reason ?? "")))
+        case "share_request":
+            guard let path = e.path, e.folder != nil || e.file != nil else { break }
+            // one row per path per turn
+            let session = sessions.first { $0.id == (runSessionID ?? currentID) }
+            if session?.messages.reversed().prefix(while: { $0.role != .user }).contains(where: { $0.share?.path == path }) == true { break }
+            var m = ChatMessage(role: .share, text: path)
+            m.share = ChatMessage.ShareOffer(path: path, folder: e.folder, file: e.file)
+            append(m)
         case "question":
             var m = ChatMessage(role: .question, text: (e.questions ?? []).map(\.question).joined(separator: "\n"))
             m.questionID = e.id

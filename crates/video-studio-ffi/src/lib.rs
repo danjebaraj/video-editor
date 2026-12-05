@@ -743,6 +743,11 @@ pub fn call(method: String, args: String) -> R<String> {
             out(json!({"provider": provider, "model": model, "codex_default": model.is_none()}))
         }
         "assistant.gather_info_prompt" => out(core::run::prompt::GATHER_INFO_PROMPT),
+        "assistant.merge_references" => out(assistant::merge_references(
+            &opt::<Vec<String>>(&args, "existing")?.unwrap_or_default(),
+            &arg::<Vec<String>>(&args, "adding")?,
+        )),
+        "assistant.reference_entries" => out(assistant::reference_entries(&arg::<Vec<String>>(&args, "paths")?)),
         "assistant.sessions_dir" => {
             out(assistant::sessions_dir(&lib, &arg::<String>(&args, "project_id")?).to_string())
         }

@@ -280,28 +280,28 @@ struct ClaudePanel: View {
     }
 
     private var foldersMenu: some View {
-        let folders = document.project.assistant_folders
+        let entries = document.project.assistant_folders
         return Menu {
-            if folders.isEmpty {
+            if entries.isEmpty {
                 Text("The Assistant can read only the spec and the media folders")
             } else {
                 Section("The Assistant can read") {
-                    ForEach(folders, id: \.self) { path in
+                    ForEach(entries, id: \.self) { path in
                         Menu((path as NSString).abbreviatingWithTildeInPath) {
                             Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)]) }
-                            Button("Remove") { chat.removeFolder(path) }
+                            Button("Remove") { chat.removeReference(path) }
                         }
                     }
                 }
             }
             Divider()
-            Button("Add Folder…") { chat.addFolders() }
+            Button("Add Folders or Files…") { chat.pickReferences() }
         } label: {
-            Label(folders.isEmpty ? "Folders" : "Folders (\(folders.count))", systemImage: "folder.badge.plus").font(.caption)
+            Label(entries.isEmpty ? "Reference" : "Reference (\(entries.count))", systemImage: "folder.badge.plus").font(.caption)
         }
         .menuStyle(.borderlessButton).controlSize(.small).fixedSize()
-        .help("Folders the Assistant can read while helping with the spec, such as briefs, docs or source material. Changes apply from the next message.")
-        .accessibilityLabel("Folders shared with the Assistant")
+        .help("Folders and files the Assistant can read while helping with the spec, such as briefs, docs or source material. Changes apply from the next message.")
+        .accessibilityLabel("Reference shared with the Assistant")
     }
 
     private var header: some View {
@@ -504,6 +504,8 @@ struct MessageView: View {
                 .copyable("Copy the error") { message.text }
                 .padding(8)
                 .background(Color.red.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+        case .share:
+            if let offer = message.share { ShareRow(offer: offer, messageID: message.id, chat: chat) }
         case .question:
             QuestionCard(questions: message.questions ?? [], state: message.questionState ?? .cancelled, answers: message.answers ?? [:],
                          onAnswer: { chat.answer(messageID: message.id, answers: $0) }, onDismiss: { chat.dismissQuestion(messageID: message.id) })
@@ -512,6 +514,48 @@ struct MessageView: View {
 
     private func markdown(_ s: String) -> AttributedString {
         (try? AttributedString(markdown: s, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(s)
+    }
+}
+
+/// "The Assistant wants to read …" with one-click sharing (BUG-candid-wren-J4VX). Nothing becomes
+/// readable without a click here.
+struct ShareRow: View {
+    var offer: ChatMessage.ShareOffer
+    var messageID: UUID
+    @ObservedObject var chat: AssistantModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 4) {
+                Image(systemName: "lock.doc").foregroundStyle(Color.accentColor)
+                Text("The Assistant wants to read ") + Text((offer.path as NSString).abbreviatingWithTildeInPath).font(.callout.monospaced())
+            }
+            .font(.callout)
+            switch offer.state {
+            case .pending:
+                HStack {
+                    if let folder = offer.folder {
+                        Button("Share Folder") { chat.share(messageID: messageID, path: folder) }
+                            .help("Share \((folder as NSString).abbreviatingWithTildeInPath) and send your last message again")
+                    }
+                    if let file = offer.file {
+                        Button("Share File") { chat.share(messageID: messageID, path: file) }
+                            .help("Share only this file and send your last message again")
+                    }
+                    Button("Not Now") { chat.dismissShare(messageID: messageID) }
+                }
+                .controlSize(.small)
+                .disabled(chat.isRunning)
+            case .shared:
+                Label("Shared. It's listed under Reference.", systemImage: "checkmark").font(.caption).foregroundStyle(.secondary)
+            case .dismissed:
+                Text("Not shared").font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.accentColor.opacity(0.06), in: RoundedRectangle(cornerRadius: 10))
+        .accessibilityElement(children: .contain)
     }
 }
 

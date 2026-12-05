@@ -1077,6 +1077,10 @@ struct AssistantEvent: Codable, Equatable {
     var message: String?
     var ok: Bool?
     var stopped: Bool?
+    /// `share_request`: the path the Assistant was denied, the folder and file it may be offered.
+    var path: String?
+    var folder: String?
+    var file: String?
 }
 
 // MARK: Formatting

@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import UniformTypeIdentifiers
 
 /// Auto mode's window (FEAT-sweet-meadow-T9FK): media on the left, the conversation in the
 /// centre and the instruction editor below it.
@@ -209,25 +210,111 @@ struct AutoMediaPanel: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Text("Media").font(.headline)
+                Picker("", selection: $document.mediaPanelTab) {
+                    Text("Media").tag(ProjectDocument.MediaPanelTab.media)
+                    let n = document.project.assistant_folders.count
+                    Text(n == 0 ? "Reference" : "Reference (\(n))").tag(ProjectDocument.MediaPanelTab.reference)
+                }
+                .pickerStyle(.segmented).labelsHidden().fixedSize()
+                .accessibilityLabel("Media panel tab")
                 Spacer()
-                Button { document.windowController?.addMedia(nil) } label: { Image(systemName: "plus") }
-                    .buttonStyle(.borderless).help("Add media files or folders (⇧⌘I)").accessibilityLabel("Add media")
+                if document.mediaPanelTab == .media {
+                    Button { document.windowController?.addMedia(nil) } label: { Image(systemName: "plus") }
+                        .buttonStyle(.borderless).help("Add media files or folders (⇧⌘I)").accessibilityLabel("Add media")
+                } else {
+                    Button { document.assistant.pickReferences() } label: { Image(systemName: "plus") }
+                        .buttonStyle(.borderless).help("Share folders or files with the Assistant").accessibilityLabel("Add reference")
+                }
             }
             .padding(.horizontal, 12).frame(height: 36)
             Divider()
-            if document.project.media.isEmpty {
-                EmptyState(symbol: "photo.on.rectangle", title: "No media yet", message: "Drop footage, screenshots or audio here. Nothing is copied.")
+            switch document.mediaPanelTab {
+            case .media: media.modifier(MediaDrop(document: document))
+            case .reference: AutoReferenceList(document: document)
+            }
+        }
+    }
+
+    @ViewBuilder private var media: some View {
+        if document.project.media.isEmpty {
+            EmptyState(symbol: "photo.on.rectangle", title: "No media yet", message: "Drop footage, screenshots or audio here. Nothing is copied.")
+        } else {
+            ScrollView {
+                LazyVStack(spacing: 10) {
+                    ForEach(document.project.media) { AutoMediaItem(document: document, item: $0) }
+                }
+                .padding(12)
+            }
+        }
+    }
+}
+
+/// The Reference tab: folders and files the Assistant may read (`assistant_folders`).
+struct AutoReferenceList: View {
+    @ObservedObject var document: ProjectDocument
+    @State private var dropTargeted = false
+
+    var body: some View {
+        Group {
+            let entries = document.project.assistant_folders
+            if entries.isEmpty {
+                EmptyState(symbol: "doc.text.magnifyingglass", title: "Nothing shared yet", message: "Add briefs, docs or source folders the Assistant should read. Media folders are already readable.")
             } else {
                 ScrollView {
-                    LazyVStack(spacing: 10) {
-                        ForEach(document.project.media) { AutoMediaItem(document: document, item: $0) }
+                    LazyVStack(spacing: 6) {
+                        ForEach(entries, id: \.self) { AutoReferenceRow(document: document, path: $0) }
                     }
                     .padding(12)
                 }
             }
         }
-        .modifier(MediaDrop(document: document))
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .contentShape(Rectangle())
+        .overlay { if dropTargeted { RoundedRectangle(cornerRadius: 6).strokeBorder(Color.accentColor, lineWidth: 2).padding(3) } }
+        .onDrop(of: [.fileURL], isTargeted: $dropTargeted) { providers in
+            Task {
+                var paths: [String] = []
+                for p in providers {
+                    if let url = try? await p.loadItem(forTypeIdentifier: UTType.fileURL.identifier) as? URL { paths.append(url.path) }
+                    else if let data = try? await p.loadItem(forTypeIdentifier: UTType.fileURL.identifier) as? Data, let url = URL(dataRepresentation: data, relativeTo: nil) { paths.append(url.path) }
+                }
+                await MainActor.run { document.assistant.addReferences(paths) }
+            }
+            return true
+        }
+    }
+}
+
+struct AutoReferenceRow: View {
+    @ObservedObject var document: ProjectDocument
+    var path: String
+
+    var body: some View {
+        var dir: ObjCBool = false
+        let exists = FileManager.default.fileExists(atPath: path, isDirectory: &dir)
+        return HStack(spacing: 8) {
+            Image(systemName: exists && !dir.boolValue ? "doc.text" : "folder").foregroundStyle(.secondary).frame(width: 18)
+            VStack(alignment: .leading, spacing: 1) {
+                Text((path as NSString).lastPathComponent).lineLimit(1).truncationMode(.middle)
+                Text((path as NSString).abbreviatingWithTildeInPath).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+            }
+            Spacer(minLength: 0)
+            if !exists {
+                Text("Missing").font(.caption2.weight(.semibold)).foregroundStyle(.red)
+                    .padding(.horizontal, 5).padding(.vertical, 1)
+                    .background(Color.red.opacity(0.12), in: Capsule())
+                    .help("Not found. The Assistant skips it.")
+            }
+        }
+        .padding(8)
+        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\((path as NSString).lastPathComponent)\(exists ? "" : ", missing")")
+        .contextMenu {
+            Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)]) }
+            Divider()
+            Button("Remove") { document.assistant.removeReference(path) }
+        }
     }
 }
 

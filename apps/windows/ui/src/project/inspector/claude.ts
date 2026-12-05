@@ -5,7 +5,7 @@ import { h, clear, button, iconButton, icon, Icons, checkbox, emptyState, select
 import { request } from '../../bridge';
 import { effect } from '../../store';
 import { environment, assistantAvailable, assistantChecked, assistantSetupProblem, readiness, settings, codexStatus, effectiveModelLabel, providerName } from '../../app-state';
-import { prompt, confirm, openFolders } from '../../dialogs';
+import { prompt, confirm } from '../../dialogs';
 import { questionCard } from '../../widgets';
 import { copyButton, copyable, inline, markdownText } from '../../text-tools';
 import type { ProjectWindow } from '../window';
@@ -101,13 +101,11 @@ export function claudeTab(w: ProjectWindow): HTMLElement {
     clear(
       actions,
       button('Gather missing info', () => a.gatherInfo(), { appearance: 'subtle', glyph: Icons.question }),
-      button(`Folders (${folders.length})…`, async () => {
-        const c = await confirm('Folders the Assistant may read', folders.length ? folders.join('\n') : 'No folders yet.', ['Add Folder…', 'Remove All', 'Close']);
-        if (c === 0) {
-          const dirs = await openFolders('Folders the Assistant may read', true);
-          if (dirs.length) w.doc.update((p) => (p.assistant_folders = [...new Set([...(p.assistant_folders ?? []), ...dirs])]), { outputs: false });
-        } else if (c === 1) w.doc.update((p) => (p.assistant_folders = []), { outputs: false });
-      }, { appearance: 'subtle', glyph: Icons.folder }),
+      button(folders.length ? `Reference (${folders.length})…` : 'Reference…', async () => {
+        const c = await confirm('Folders and files the Assistant may read', folders.length ? folders.join('\n') : 'The Assistant can read only the spec and the media folders.', ['Add Folders or Files…', 'Remove All', 'Close']);
+        if (c === 0) await a.pickReferences();
+        else if (c === 1) w.doc.update((p) => (p.assistant_folders = []), { outputs: false });
+      }, { appearance: 'subtle', glyph: Icons.folder, title: 'Folders and files the Assistant can read, such as briefs, docs or source material. Changes apply from the next message.' }),
       checkbox('Web', !!w.doc.p.models.web_access, (v) => w.doc.update((p) => (p.models.web_access = v), { outputs: false })),
     );
   });
@@ -154,6 +152,8 @@ export function messageView(a: Assistant, m: ChatMessage): HTMLElement {
     case 'question':
       if (m.question?.state === 'pending') return questionCard(m.question.questions, (ans) => a.answer(m, ans), () => a.skip(m));
       return h('div', { class: 'msg note' }, m.question?.state === 'answered' ? `Answered: ${m.question.answer}` : 'Not answered');
+    case 'share':
+      return shareRow(a, m);
     case 'error':
       return h('div', { class: 'msg error', role: 'alert' }, copyable(h('span', null, m.text), 'Copy the error', () => m.text));
     case 'usage':
@@ -161,4 +161,19 @@ export function messageView(a: Assistant, m: ChatMessage): HTMLElement {
     default:
       return h('div', { class: 'msg note muted small' }, m.text);
   }
+}
+
+/** "The Assistant wants to read …" with one-click sharing (BUG-candid-wren-J4VX). Nothing becomes
+ *  readable without a click here. */
+function shareRow(a: Assistant, m: ChatMessage): HTMLElement {
+  const x = m.share!;
+  const actions =
+    x.state === 'pending'
+      ? h('div', { class: 'row' },
+          x.folder ? button('Share Folder', () => a.share(m, x.folder!), { title: `Share ${x.folder} and send your last message again`, disabled: a.running.value }) : null,
+          x.file ? button('Share File', () => a.share(m, x.file!), { title: 'Share only this file and send your last message again', disabled: a.running.value }) : null,
+          button('Not Now', () => a.dismissShare(m), { appearance: 'subtle' }))
+      : h('div', { class: 'muted small' }, x.state === 'shared' ? 'Shared. It’s listed under Reference.' : 'Not shared');
+  return h('div', { class: 'msg share', role: 'group', 'aria-label': `The Assistant wants to read ${x.path}` },
+    h('div', null, icon(Icons.folder), ' The Assistant wants to read ', h('code', null, x.path)), actions);
 }

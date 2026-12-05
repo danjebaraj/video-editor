@@ -136,6 +136,18 @@ impl Policy {
     }
 
     fn decide_read(&self, tool: &str, input: &Value) -> Decision {
+        match self.unreadable_target(tool, input) {
+            Some(t) => Decision::Deny(format!("Reading {t} isn't allowed: it is outside this run's folders.")),
+            None => Decision::Allow,
+        }
+    }
+
+    /// For a Read, Glob or Grep call: the first path it would read outside this policy's folders,
+    /// made absolute. `None` when the call reads only allowed places (or isn't a read).
+    pub fn unreadable_target(&self, tool: &str, input: &Value) -> Option<Utf8PathBuf> {
+        if !matches!(tool, "Read" | "Glob" | "Grep" | "NotebookRead") {
+            return None;
+        }
         let mut targets: Vec<Utf8PathBuf> = Vec::new();
         for key in ["file_path", "notebook_path", "path"] {
             if let Some(p) = input[key].as_str().filter(|p| !p.is_empty()) {
@@ -151,12 +163,7 @@ impl Policy {
                 }
             }
         }
-        for t in &targets {
-            if !self.may_read(t) {
-                return Decision::Deny(format!("Reading {t} isn't allowed: it is outside this run's folders."));
-            }
-        }
-        Decision::Allow
+        targets.into_iter().find(|t| !self.may_read(t))
     }
 
     fn decide_write(&self, input: &Value) -> Decision {

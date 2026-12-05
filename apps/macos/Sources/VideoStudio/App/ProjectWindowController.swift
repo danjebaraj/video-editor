@@ -83,6 +83,8 @@ final class ProjectWindowController: NSWindowController, NSWindowDelegate, NSMen
         case #selector(toggleMediaPanel(_:)):
             item.title = doc.showMediaPanel ? "Hide Media Panel" : "Show Media Panel"
             return doc.project.isAuto
+        case #selector(showReference(_:)):
+            return doc.project.isAuto
         case #selector(togglePreview(_:)):
             item.title = doc.showPreview ? "Show Source" : "Show Preview"
         case #selector(toggleInlineRendering(_:)):
@@ -298,6 +300,11 @@ final class ProjectWindowController: NSWindowController, NSWindowDelegate, NSMen
     @objc func showAutoMode(_ sender: Any?) { doc.setMode("auto") }
     @objc func showExpertMode(_ sender: Any?) { doc.setMode("expert") }
     @objc func toggleMediaPanel(_ sender: Any?) { doc.showMediaPanel.toggle() }
+    /// ⌥⌘R in Auto mode: the Media panel with the Reference tab (BUG-candid-wren-J4VX).
+    @objc func showReference(_ sender: Any?) {
+        doc.showMediaPanel = true
+        doc.mediaPanelTab = .reference
+    }
     @objc func togglePreview(_ sender: Any?) { doc.showPreview.toggle() }
     @objc func toggleInlineRendering(_ sender: Any?) { AppSettings.shared.inlineRendering.toggle() }
     @objc func toggleLineNumbers(_ sender: Any?) { AppSettings.shared.lineNumbers.toggle() }

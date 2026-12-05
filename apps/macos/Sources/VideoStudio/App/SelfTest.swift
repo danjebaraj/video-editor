@@ -363,6 +363,55 @@ enum SelfTest {
         check("reopening shows the same conversation", reopened?.auto.session?.messages.count == auto.session?.messages.count && reopened?.project.isAuto == true)
         reopened?.auto.opened()
         check("another window on the project can't run the Auto flow", reopened?.auto.busyElsewhere == true && !auto.busyElsewhere)
+
+        // BUG-candid-wren-J4VX: folders and files shared through the Reference tab
+        let refDir = scratch.appendingPathComponent("auto-reference", isDirectory: true)
+        let refApp = scratch.appendingPathComponent("auto-reference-app", isDirectory: true)
+        for d in [refDir, refApp] { try? fm.createDirectory(at: d, withIntermediateDirectories: true) }
+        try? "Folder notes.".write(to: refDir.appendingPathComponent("notes.md"), atomically: true, encoding: .utf8)
+        try? "The readme.".write(to: refApp.appendingPathComponent("README.md"), atomically: true, encoding: .utf8)
+        try? "Not shared.".write(to: refApp.appendingPathComponent("private.md"), atomically: true, encoding: .utf8)
+        wc.showReference(nil)
+        check("⌥⌘R shows the Reference tab", doc.showMediaPanel && doc.mediaPanelTab == .reference)
+        chat.addReferences([refDir.path, refApp.appendingPathComponent("README.md").path, refDir.appendingPathComponent("notes.md").path, refDir.path])
+        check("a folder and a file are shared once each; nothing inside a shared folder is added again", doc.project.assistant_folders == [refDir.standardizedFileURL.path, refApp.appendingPathComponent("README.md").standardizedFileURL.path], "\(doc.project.assistant_folders)")
+        await sleep(0.3)
+        await snapshot(wc.window, "auto-reference")
+        let refTrace = scratch.appendingPathComponent("auto-reference-trace.ndjson").path
+        chat.extraEnv = ["FAKE_CLAUDE_SCRIPT": writeScript("auto-reference.json", [
+            ["tool": "Read", "input": ["file_path": refDir.appendingPathComponent("notes.md").path]],
+            ["tool": "Read", "input": ["file_path": refApp.appendingPathComponent("README.md").path]],
+            ["tool": "Read", "input": ["file_path": refApp.appendingPathComponent("private.md").path]],
+            file(spec(8, record: false), mediaOnly: true),
+        ]), "FAKE_CLAUDE_TRACE": refTrace]
+        auto.setText("Use the notes and the readme")
+        auto.send()
+        await wait("the reference turn", timeout: 60) { !chat.isRunning && !auto.isChecking }
+        let refLines = ((try? String(contentsOfFile: refTrace, encoding: .utf8)) ?? "").components(separatedBy: "\n")
+        func decision(_ name: String) -> String? { refLines.first { $0.contains(name) && $0.contains("\"decision\"") }.flatMap { $0.contains("\"decision\":\"allow\"") ? "allow" : "deny" } }
+        check("the shared folder and file are readable, the file's sibling is not", decision("notes.md") == "allow" && decision("README.md") == "allow" && decision("private.md") == "deny", refLines.joined(separator: "\n"))
+        doc.save()
+        let saved = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
+        check("the project file keeps both entries", saved.contains("assistant_folders") && saved.contains("auto-reference-app") && saved.contains("README.md") && !saved.contains("private.md"), saved)
+        let row = auto.session?.messages.last { $0.role == .share }
+        check("a denied read offers the file and its folder in one click", row?.share?.file?.hasSuffix("private.md") == true && row?.share?.folder?.hasSuffix("/auto-reference-app") == true, "\(String(describing: row?.share))")
+        await snapshot(wc.window, "auto-share-row")
+        let refTrace2 = scratch.appendingPathComponent("auto-reference-trace-2.ndjson").path
+        chat.extraEnv = ["FAKE_CLAUDE_SCRIPT": writeScript("auto-reference-2.json", [
+            ["tool": "Read", "input": ["file_path": refApp.appendingPathComponent("private.md").path]],
+            file(spec(8, record: false), mediaOnly: true),
+        ]), "FAKE_CLAUDE_TRACE": refTrace2]
+        if let row, let folder = row.share?.folder { chat.share(messageID: row.id, path: folder) }
+        check("Share Folder sends the last message again", chat.isRunning)
+        await wait("the resent turn", timeout: 60) { !chat.isRunning && !auto.isChecking }
+        let resent = ((try? String(contentsOfFile: refTrace2, encoding: .utf8)) ?? "").components(separatedBy: "\n")
+        check("after Share Folder the Assistant reads the folder without leaving Auto mode",
+              doc.project.isAuto && doc.project.assistant_folders.contains { $0.hasSuffix("/auto-reference-app") }
+                && resent.contains { $0.contains("private.md") && $0.contains("\"decision\":\"allow\"") }
+                && auto.session?.messages.filter({ $0.role == .user && $0.text == "Use the notes and the readme" }).count == 2
+                && auto.session?.messages.first(where: { $0.id == row?.id })?.share?.state == .shared,
+              resent.joined(separator: "\n") + "\n\(doc.project.assistant_folders)")
+
         let systemPrompt = (try? String(contentsOfFile: (first?.folder ?? "") + "/logs/prompt-system.md", encoding: .utf8)) ?? ""
         check("the run is told to decide everything itself", systemPrompt.contains("## Auto mode"))
         wc.close()

@@ -38,6 +38,7 @@ export class AutoMode {
   constructor(private w: ProjectWindow) {
     w.assistant.onAutoTurn = (file, ok) => this.turnFinished(file, ok);
     w.assistant.onAnswered = (answers) => this.op('answered', { answers });
+    w.assistant.onResendAuto = (text) => this.send(text);
     w.runs.onEnded = () => this.runEnded();
     window.addEventListener('focus', () => this.recheck());
     window.addEventListener('pagehide', () => this.release());

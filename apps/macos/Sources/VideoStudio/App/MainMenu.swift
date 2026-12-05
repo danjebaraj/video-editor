@@ -106,6 +106,8 @@ enum MainMenu {
             item("Auto Mode", #selector(W.showAutoMode(_:)), "1", [.command, .option]),
             item("Expert Mode", #selector(W.showExpertMode(_:)), "2", [.command, .option]),
             item("Hide Media Panel", #selector(W.toggleMediaPanel(_:)), "m", [.command, .option]),
+            // Auto mode only; in Expert Mode it is disabled and ⌥⌘R falls through to Dry Run
+            item("Show Reference", #selector(W.showReference(_:)), "r", [.command, .option]),
             sep(),
             item("Show Preview", #selector(W.togglePreview(_:)), "/"),
             item("Show Images and Diagrams Inline", #selector(W.toggleInlineRendering(_:))),

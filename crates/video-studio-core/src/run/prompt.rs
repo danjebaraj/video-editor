@@ -692,10 +692,20 @@ pub fn assistant_system_prompt(
     } else {
         format!("\n- You may also read (never edit) the media folders: {}.", read_paths.join(", "))
     };
-    if !reference_paths.is_empty() {
+    // BUG-candid-wren-J4VX: a shared entry may be a single file; only that file is readable.
+    let (ref_files, ref_folders): (Vec<&String>, Vec<&String>) =
+        reference_paths.iter().partition(|p| Utf8Path::new(p.as_str()).is_file());
+    let join = |v: &[&String]| v.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ");
+    if !ref_folders.is_empty() {
         extra.push_str(&format!(
             "\n- The user shared these folders as reference material (briefs, docs, source files). Read them (never edit) with Read, Glob and Grep when they help: {}.",
-            reference_paths.join(", ")
+            join(&ref_folders)
+        ));
+    }
+    if !ref_files.is_empty() {
+        extra.push_str(&format!(
+            "\n- The user shared these files as reference material: {}. Read them (never edit) when they help; other files in their folders are not shared.",
+            join(&ref_files)
         ));
     }
     const PREVIEWS: &str = crate::viewable::PREVIEWS_DIR;
@@ -722,7 +732,10 @@ pub fn assistant_system_prompt(
             " Other HEIC/HEIF files can't be opened in this session: ask the user to add them as media, or describe them in words.".to_string(),
         ),
     };
-    extra.push_str("\n- Any other folder is outside this session. If the user points you at one, tell them to add it with the Folders button under the message box, then try again.");
+    extra.push_str(&format!(
+        "\n- Any other folder or file is outside this session. If the user points you at one, {}, then try again.",
+        outside_reference_hint(auto_context.is_some())
+    ));
     format!(
         "You are helping the user write the spec for a video in Syncfusion Video Studio. The spec is the Markdown file spec.md in your working folder {folder}. When it is complete, another Claude session turns it into a finished video with cutline (a declarative video editor) and ElevenLabs (voice and music), so the spec must say clearly what the video shows and says.\n\
          - Edit only spec.md. {review}{extra}\n\
@@ -739,6 +752,16 @@ pub fn assistant_system_prompt(
         if web_access { "\n- Web search and fetch are available when facts need checking." } else { "" },
         auto_context.map(|c| format!("\n\n{c}")).unwrap_or_default()
     )
+}
+
+/// How the user shares a folder or file outside the session, by mode (BUG-candid-wren-J4VX).
+pub fn outside_reference_hint(auto_mode: bool) -> String {
+    if auto_mode {
+        let shortcut = if cfg!(windows) { "Ctrl+Alt+R" } else { "⌥⌘R" };
+        format!("tell them to add it under Reference in the Media panel ({shortcut}), or say the path and the app will offer to share it")
+    } else {
+        "tell them to add it with the Reference button under the message box".to_string()
+    }
 }
 
 /// What to find out about a video, shared by "Gather missing info" and Auto mode.
@@ -1173,6 +1196,35 @@ mod tests {
         );
         assert!(s.contains("can't run shell commands") && !s.contains("cutline still"));
         assert!(assistant_system_prompt("/s".into(), "", &[], &[], true, HeicTool::None, None).contains("Web search"));
+    }
+
+    /// BUG-candid-wren-J4VX: the way to share an outside folder names a control that exists in
+    /// the current mode, and shared files are listed apart from shared folders.
+    #[test]
+    fn assistant_prompt_names_the_reference_control_for_the_mode() {
+        let auto = assistant_system_prompt("/s".into(), "", &[], &[], false, HeicTool::None, Some("Auto mode."));
+        assert!(auto.contains("Reference in the Media panel") && !auto.contains("Folders button"), "{auto}");
+        let expert = assistant_system_prompt("/s".into(), "", &[], &[], false, HeicTool::None, None);
+        assert!(expert.contains("Reference button") && !expert.contains("Folders button"), "{expert}");
+        assert!(!expert.contains("Media panel"));
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = Utf8Path::from_path(dir.path()).unwrap();
+        std::fs::create_dir_all(root.join("docs")).unwrap();
+        std::fs::write(root.join("README.md"), "x").unwrap();
+        let s = assistant_system_prompt(
+            "/s".into(),
+            "",
+            &[],
+            &[root.join("docs").to_string(), root.join("README.md").to_string()],
+            false,
+            HeicTool::None,
+            None,
+        );
+        let folders = s.lines().find(|l| l.contains("shared these folders")).unwrap();
+        let files = s.lines().find(|l| l.contains("shared these files")).unwrap();
+        assert!(folders.contains("docs") && !folders.contains("README.md"), "{folders}");
+        assert!(files.contains("README.md") && !files.contains("/docs"), "{files}");
     }
 
     /// BUG-0001: HEIC photos outside the media list (a media or reference folder) can be opened

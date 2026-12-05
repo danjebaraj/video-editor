@@ -477,6 +477,7 @@ export class ProjectWindow {
       case 'mode_auto': this.auto.setMode('auto'); break;
       case 'mode_expert': this.auto.setMode('expert'); break;
       case 'auto_media': if (auto) this.autoPane.toggleMedia(); break;
+      case 'auto_reference': if (auto) this.autoPane.showReference(); break;
       case 'new_project': newProject(); break;
       case 'open_project':
         openFiles('Open project', Filters.project, true).then((fs) => fs.forEach((f) => request('shell.open_window', { kind: 'project', path: f })));
@@ -555,6 +556,7 @@ export class ProjectWindow {
       [ctrlAlt && (e.code === 'Digit1' || e.key === '1'), 'mode_auto'],
       [ctrlAlt && (e.code === 'Digit2' || e.key === '2'), 'mode_expert'],
       [ctrlAlt && (e.code === 'KeyM' || k === 'm'), 'auto_media'],
+      [ctrlAlt && (e.code === 'KeyR' || k === 'r'), 'auto_reference'],
       [ctrlAlt && (e.code === 'Digit6' || e.key === '6'), 'inspector_claude'],
       [ctrlAlt && (e.code === 'Digit7' || e.key === '7'), 'inspector_project'],
       [ctrlAlt && (e.code === 'Digit3' || e.key === '3'), 'inspector_outputs'],
